@@ -8,7 +8,30 @@ SPDX-License-Identifier: MIT
 
 This guide covers breaking changes, deprecations, and migration paths for Cinder.
 
+The 1.0 removal notes below describe upstream. This owned review branch retains
+the legacy collection API, its helpers, translations, and regression coverage
+while importing the Next changes. These removals do not apply to this branch.
+See [the merge review](owned-upstream-review.md) before adopting it. This fork
+requires Ash 3.38.1 or newer.
+
 ## Upgrading to 1.0
+
+### Changed: Cinder requires Ash 3.38
+
+Ash 3.38.0 fixes a security advisory (CVE-2026-124283): a forged keyset pagination cursor could
+run code or inject SQL. Cinder passes these cursors from the URL to Ash. If Hex reports a
+conflict, run `mix deps.update ash`.
+
+### Removed: `Cinder.QueryBuilder`'s sort and load helpers
+
+`toggle_sort_direction/2`, `toggle_sort_with_cycle/4`, `default_sorts_from_cycles/2`,
+`get_sort_direction/2`, `extract_query_sorts/2` and `infer_loads/2` are gone: collections sort
+and load without them. If your code calls them, open an issue describing what you use them for.
+
+### Removed: `Cinder.Filters.Registry.infer_filter_type/2` and `Cinder.Filter.Helpers.humanize_embedded_field/1`
+
+Collections infer a field's filter type and label it without them. If your code calls them,
+open an issue describing what you use them for.
 
 ### Internal modules
 

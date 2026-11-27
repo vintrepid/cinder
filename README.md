@@ -6,6 +6,11 @@ SPDX-License-Identifier: MIT
 
 # Cinder
 
+This owned fork retains the existing `Cinder.collection` API alongside upstream's
+experimental `Cinder.Next.collection`. The upstream merge on this review branch
+is held from application adoption. See [the merge review](docs/owned-upstream-review.md)
+for the compatibility decision and remaining verification.
+
 Tables, lists and grids of Ash resources in Phoenix LiveView, with filtering, sorting, search and
 pagination.
 
@@ -148,7 +153,7 @@ True `Ash.stream!` + `LiveView.stream` gives both.
 ## Requirements
 
 - Phoenix LiveView 1.1+
-- Ash Framework 3.24.5+
+- Ash Framework 3.38+
 - Elixir 1.17+
 
 ## Contributing

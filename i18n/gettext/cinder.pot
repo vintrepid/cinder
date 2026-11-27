@@ -12,6 +12,7 @@ msgid ""
 msgstr ""
 
 #: lib/cinder/controls.ex
+#: lib/cinder/filter_manager.ex
 #, elixir-autogen
 msgid "Clear all"
 msgstr ""
@@ -257,4 +258,16 @@ msgstr[1] ""
 #: lib/cinder/next/collection.ex
 #, elixir-autogen, elixir-format
 msgid "Try again"
+msgstr ""
+
+#: lib/cinder/controls.ex
+#: lib/cinder/filter_manager.ex
+#, elixir-autogen, elixir-format
+msgid "Defaults"
+msgstr ""
+
+#: lib/cinder/controls.ex
+#: lib/cinder/filter_manager.ex
+#, elixir-autogen, elixir-format
+msgid "Show all"
 msgstr ""

@@ -12,6 +12,7 @@ msgstr ""
 "Plural-Forms: nplurals=2; plural=(n != 1);\n"
 
 #: lib/cinder/controls.ex
+#: lib/cinder/filter_manager.ex
 #, elixir-autogen
 msgid "Clear all"
 msgstr "Rensa alla"
@@ -258,3 +259,15 @@ msgstr[1] "Välj alla %{count} träffar"
 #, elixir-autogen, elixir-format
 msgid "Try again"
 msgstr "Försök igen"
+
+#: lib/cinder/controls.ex
+#: lib/cinder/filter_manager.ex
+#, elixir-autogen, elixir-format
+msgid "Defaults"
+msgstr ""
+
+#: lib/cinder/controls.ex
+#: lib/cinder/filter_manager.ex
+#, elixir-autogen, elixir-format
+msgid "Show all"
+msgstr ""

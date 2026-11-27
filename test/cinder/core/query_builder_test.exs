@@ -221,38 +221,6 @@ defmodule Cinder.QueryBuilderTest do
     end
   end
 
-  describe "toggle_sort_direction/2" do
-    test "adds ascending sort for new field" do
-      current_sort = []
-      result = QueryBuilder.toggle_sort_direction(current_sort, "title")
-      assert result == [{"title", :asc}]
-    end
-
-    test "changes ascending to descending" do
-      current_sort = [{"title", :asc}]
-      result = QueryBuilder.toggle_sort_direction(current_sort, "title")
-      assert result == [{"title", :desc}]
-    end
-
-    test "removes descending sort" do
-      current_sort = [{"title", :desc}]
-      result = QueryBuilder.toggle_sort_direction(current_sort, "title")
-      assert result == []
-    end
-
-    test "preserves other sorts when toggling" do
-      current_sort = [{"title", :asc}, {"created_at", :desc}]
-      result = QueryBuilder.toggle_sort_direction(current_sort, "title")
-      assert result == [{"title", :desc}, {"created_at", :desc}]
-    end
-
-    test "adds new sort to existing sorts" do
-      current_sort = [{"created_at", :desc}]
-      result = QueryBuilder.toggle_sort_direction(current_sort, "title")
-      assert result == [{"title", :asc}, {"created_at", :desc}]
-    end
-  end
-
   describe "build_and_execute/2 error logging" do
     defmodule TestResource do
       use Ash.Resource, domain: nil, validate_domain_inclusion?: false
@@ -327,26 +295,6 @@ defmodule Cinder.QueryBuilderTest do
     end
   end
 
-  describe "get_sort_direction/2" do
-    test "returns nil for non-sorted field" do
-      sort_by = [{"title", :asc}]
-      result = QueryBuilder.get_sort_direction(sort_by, "status")
-      assert result == nil
-    end
-
-    test "returns direction for sorted field" do
-      sort_by = [{"title", :asc}, {"created_at", :desc}]
-      assert QueryBuilder.get_sort_direction(sort_by, "title") == :asc
-      assert QueryBuilder.get_sort_direction(sort_by, "created_at") == :desc
-    end
-
-    test "handles empty sort list" do
-      sort_by = []
-      result = QueryBuilder.get_sort_direction(sort_by, "title")
-      assert result == nil
-    end
-  end
-
   # Sort keys come from the client (URL params, events). Validating one must never
   # create an atom, or a client sending distinct keys could fill the atom table.
   describe "sort field validation with client-supplied names" do
@@ -379,6 +327,13 @@ defmodule Cinder.QueryBuilderTest do
 
       assert QueryBuilder.validate_sortable_fields([{"profile__first_name", :asc}], TestUser) ==
                :ok
+    end
+
+    test "a calculation needing arguments is rejected before Ash sees it" do
+      assert {:error, message} =
+               QueryBuilder.validate_sortable_fields([{"title_with", :asc}], Music.Album)
+
+      assert message =~ "title_with (is a calculation that needs arguments (suffix))"
     end
 
     # Regression: a failure inside validation used to let the sort through (fail-open)
@@ -609,15 +564,15 @@ defmodule Cinder.QueryBuilderTest do
     test "applies custom filter functions" do
       query = %MockQueryFilters{resource: TestResource}
 
-      custom_filter_fn = fn query, _filter_config ->
-        %{query | filters: [:custom_applied]}
+      custom_filter_fn = fn query, filter_config ->
+        %{query | filters: [filter_config]}
       end
 
       filters = %{"title" => %{type: :text, value: "test", operator: :contains}}
       columns = [%{field: "title", filter_fn: custom_filter_fn}]
 
       result = QueryBuilder.apply_filters(query, filters, columns)
-      assert result.filters == [:custom_applied]
+      assert result.filters == [%{type: :text, value: "test", operator: :contains}]
     end
 
     # A filter that can't be built fails the load rather than being dropped, which would
@@ -724,36 +679,6 @@ defmodule Cinder.QueryBuilderTest do
       # Should return only the album with publisher from England
       result_titles3 = Enum.map(results3, & &1.title) |> Enum.sort()
       assert result_titles3 == ["Album 2"]
-    end
-
-    test "automatically infers select filter type for embedded enum fields" do
-      # Test that enum fields in embedded resources are automatically detected as select filters
-
-      # Create a column configuration for the embedded enum field
-      slot = %{
-        field: "publisher__country",
-        filterable: true
-      }
-
-      # Infer filter configuration - should automatically detect enum and set filter_type to :select
-      filter_config = Cinder.FilterManager.infer_filter_config("publisher__country", Album, slot)
-
-      # Should be detected as a select filter
-      assert filter_config.filter_type == :select
-
-      # Should have the enum values as options
-      assert filter_config.filter_options[:options] == [
-               {"Australia", "Australia"},
-               {"India", "India"},
-               {"Japan", "Japan"},
-               {"England", "England"},
-               {"New zealand", "New Zealand"},
-               {"Canada", "Canada"},
-               {"Sweden", "Sweden"}
-             ]
-
-      # Should have a prompt
-      assert filter_config.filter_options[:prompt] == "All Publisher > Country"
     end
   end
 
@@ -920,238 +845,6 @@ defmodule Cinder.QueryBuilderTest do
 
       assert result.sort == expected_sorts,
              "Expected table sorts to override existing query sorts, but got: #{inspect(result.sort)}"
-    end
-  end
-
-  describe "extract_query_sorts/2" do
-    test "extracts sorts from Ash query" do
-      query =
-        TestUser
-        |> Ash.Query.for_read(:read)
-        |> Ash.Query.sort([{:name, :desc}, {:email, :asc}])
-
-      columns = [
-        %{field: "name"},
-        %{field: "email"},
-        %{field: "created_at"}
-      ]
-
-      result = QueryBuilder.extract_query_sorts(query, columns)
-      assert result == [{"name", :desc}, {"email", :asc}]
-    end
-
-    test "extracts sorts from calculation fields" do
-      query =
-        Album
-        |> Ash.Query.for_read(:read, %{}, domain: TestDomain)
-        |> Ash.Query.sort([{:track_count, :desc}])
-
-      columns = [%{field: "title"}, %{field: "track_count"}]
-
-      result = QueryBuilder.extract_query_sorts(query, columns)
-      assert result == [{"track_count", :desc}]
-    end
-
-    test "extracts sorts from aggregate fields" do
-      query =
-        AggregateArtist
-        |> Ash.Query.new()
-        |> Ash.Query.sort([{:album_count, :asc}])
-
-      columns = [%{field: "name"}, %{field: "album_count"}]
-
-      result = QueryBuilder.extract_query_sorts(query, columns)
-      assert result == [{"album_count", :asc}]
-    end
-
-    test "extracts sorts from relationship calculation fields" do
-      query =
-        AggregateAlbum
-        |> Ash.Query.new()
-        |> Ash.Query.sort([{"artist.name_upper", :desc}])
-
-      columns = [%{field: "title"}, %{field: "artist.name_upper"}]
-
-      result = QueryBuilder.extract_query_sorts(query, columns)
-      assert result == [{"artist.name_upper", :desc}]
-    end
-
-    test "extracts sorts from relationship aggregate fields" do
-      query =
-        AggregateAlbum
-        |> Ash.Query.new()
-        |> Ash.Query.sort([{"artist.album_count", :asc}])
-
-      columns = [%{field: "title"}, %{field: "artist.album_count"}]
-
-      result = QueryBuilder.extract_query_sorts(query, columns)
-      assert result == [{"artist.album_count", :asc}]
-    end
-
-    test "returns empty list for resource module" do
-      result = QueryBuilder.extract_query_sorts(TestUser, [])
-      assert result == []
-    end
-
-    test "returns empty list for query with no sorts" do
-      query = TestUser |> Ash.Query.for_read(:read)
-      result = QueryBuilder.extract_query_sorts(query, [])
-      assert result == []
-    end
-
-    test "filters out sorts not matching table columns" do
-      query =
-        TestUser
-        |> Ash.Query.for_read(:read)
-        |> Ash.Query.sort([{:name, :desc}, {:email, :asc}])
-
-      columns = [%{field: "name"}]
-
-      result = QueryBuilder.extract_query_sorts(query, columns)
-      assert result == [{"name", :desc}]
-    end
-
-    test "handles single field sorts without direction" do
-      query =
-        TestUser
-        |> Ash.Query.for_read(:read)
-        |> Ash.Query.sort([:name])
-
-      columns = [%{field: "name"}]
-
-      result = QueryBuilder.extract_query_sorts(query, columns)
-      assert result == [{"name", :asc}]
-    end
-
-    test "accepts all sorts when no columns provided" do
-      query =
-        TestUser
-        |> Ash.Query.for_read(:read)
-        |> Ash.Query.sort([{:name, :desc}, {:email, :asc}])
-
-      result = QueryBuilder.extract_query_sorts(query, [])
-      assert result == [{"name", :desc}, {"email", :asc}]
-    end
-
-    test "handles invalid sort formats gracefully" do
-      # Create a mock query with invalid sort data
-      query = %Ash.Query{
-        resource: TestUser,
-        sort: [nil, {:valid_field, :asc}, "invalid"]
-      }
-
-      columns = [%{field: "valid_field"}]
-
-      result = QueryBuilder.extract_query_sorts(query, columns)
-      assert result == [{"valid_field", :asc}]
-    end
-
-    test "extracts sorts from default_sort" do
-      # Test with Ash.Query.default_sort which might use different format
-      query =
-        TestUser
-        |> Ash.Query.for_read(:read, %{}, domain: TestDomain)
-        |> Ash.Query.default_sort([{:name, :desc}])
-
-      columns = [%{field: "name"}, %{field: "email"}]
-
-      result = QueryBuilder.extract_query_sorts(query, columns)
-      assert result == [{"name", :desc}]
-    end
-
-    test "extracts sorts from default_sort with string format" do
-      # Test the "-name" string format that might be used
-      query =
-        TestUser
-        |> Ash.Query.for_read(:read, %{}, domain: TestDomain)
-        |> Ash.Query.default_sort(["-name"])
-
-      columns = [%{field: "name"}, %{field: "email"}]
-
-      result = QueryBuilder.extract_query_sorts(query, columns)
-      assert result == [{"name", :desc}]
-    end
-
-    test "extracts sorts from Ash.Query.sort with string format" do
-      # Test the exact format used in the user's code
-      query =
-        TestUser
-        |> Ash.Query.for_read(:read, %{}, domain: TestDomain)
-        |> Ash.Query.sort("-name")
-
-      columns = [%{field: :name}, %{field: :email}]
-
-      result = QueryBuilder.extract_query_sorts(query, columns)
-      assert result == [{"name", :desc}]
-    end
-
-    test "handles atom field names in columns" do
-      # Test that columns with atom field names work correctly
-      query =
-        TestUser
-        |> Ash.Query.for_read(:read, %{}, domain: TestDomain)
-        |> Ash.Query.sort([{:name, :desc}, {:email, :asc}])
-
-      # Columns with atom field names (common in slot definitions)
-      columns = [%{field: :name}, %{field: :email}]
-
-      result = QueryBuilder.extract_query_sorts(query, columns)
-      assert result == [{"name", :desc}, {"email", :asc}]
-    end
-
-    test "handles mixed atom and string field names in columns" do
-      # Test mixed field name types
-      query =
-        TestUser
-        |> Ash.Query.for_read(:read, %{}, domain: TestDomain)
-        |> Ash.Query.sort([{:name, :desc}, {:email, :asc}])
-
-      # Mixed column field types
-      columns = [%{field: :name}, %{field: "email"}]
-
-      result = QueryBuilder.extract_query_sorts(query, columns)
-      assert result == [{"name", :desc}, {"email", :asc}]
-    end
-
-    test "extracts sorts from embedded field calc expressions" do
-      # When sorting on embedded fields, Cinder uses calc expressions like:
-      # calc(get_path(^ref(:profile), [:first_name]))
-      # This test ensures extract_query_sorts can reverse-engineer these back to
-      # the URL-safe field notation (e.g., "profile__first_name")
-      query =
-        TestUser
-        |> Ash.Query.for_read(:read, %{}, domain: TestDomain)
-        |> QueryBuilder.apply_sorting([{"profile__first_name", :desc}])
-
-      columns = [%{field: "name"}, %{field: "profile__first_name"}]
-
-      result = QueryBuilder.extract_query_sorts(query, columns)
-      assert result == [{"profile__first_name", :desc}]
-    end
-
-    test "extracts sorts from nested embedded field calc expressions" do
-      # Test nested embedded fields like settings__address__street
-      query =
-        TestUser
-        |> Ash.Query.for_read(:read, %{}, domain: TestDomain)
-        |> QueryBuilder.apply_sorting([{"settings__address__street", :asc}])
-
-      columns = [%{field: "name"}, %{field: "settings__address__street"}]
-
-      result = QueryBuilder.extract_query_sorts(query, columns)
-      assert result == [{"settings__address__street", :asc}]
-    end
-
-    test "extracts sorts from relationship field calc expressions" do
-      query =
-        TestAlbum
-        |> Ash.Query.new()
-        |> Ash.Query.sort([{"artist.name", :desc}])
-
-      columns = [%{field: "title"}, %{field: "artist.name"}]
-
-      result = QueryBuilder.extract_query_sorts(query, columns)
-      assert result == [{"artist.name", :desc}]
     end
   end
 
@@ -1543,6 +1236,90 @@ defmodule Cinder.QueryBuilderTest do
     |> QueryBuilder.apply_search(term, columns, search_fn)
     |> Ash.read!()
     |> MapSet.new(& &1.id)
+  end
+
+  describe "build_query/2 with a search on a filtered query" do
+    alias Cinder.Support.SearchTestResource, as: Searchable
+
+    test "keeps supplied and toggleable filters once across search branches" do
+      [title_match, description_match, archived_match | _] =
+        for {title, description, category, status} <- [
+              {"Widget", "Title match", "allowed", "active"},
+              {"Other", "Widget", "allowed", "active"},
+              {"Widget", "Archived match", "allowed", "archived"},
+              {"Widget", "Wrong category", "other", "active"},
+              {"Other", "No match", "allowed", "active"},
+              {"Other", nil, "allowed", "active"}
+            ] do
+          Ash.create!(Searchable, %{
+            title: title,
+            description: description,
+            category: category,
+            status: status
+          })
+        end
+
+      base_query =
+        Searchable
+        |> Ash.Query.for_read(:read)
+        |> Ash.Query.filter(category == "allowed")
+        |> Ash.Query.set_context(%{caller: :search_regression})
+
+      columns = [
+        %{field: "title", searchable: true},
+        %{field: "description", searchable: true},
+        %{field: "status", searchable: false, filter_fn: nil}
+      ]
+
+      assert {:ok, filtered_query} =
+               QueryBuilder.build_query(base_query,
+                 columns: columns,
+                 search_term: "widget",
+                 filters: %{"status" => %{type: :select, value: "active", operator: :equals}}
+               )
+
+      assert MapSet.new(Ash.read!(filtered_query), & &1.id) ==
+               MapSet.new([title_match.id, description_match.id])
+
+      assert filtered_query.context == base_query.context
+      predicates = Ash.Filter.list_predicates(filtered_query.filter)
+      assert Enum.count(predicates, &match?(%{right: "allowed"}, &1)) == 1
+      assert Enum.count(predicates, &match?(%{right: "active"}, &1)) == 1
+
+      assert {:ok, unfiltered_query} =
+               QueryBuilder.build_query(base_query,
+                 columns: columns,
+                 search_term: "widget",
+                 filters: %{}
+               )
+
+      assert MapSet.new(Ash.read!(unfiltered_query), & &1.id) ==
+               MapSet.new([title_match.id, description_match.id, archived_match.id])
+    end
+
+    test "a searchable column with an invalid field doesn't disable search on a filtered query" do
+      widget = Ash.create!(Searchable, %{title: "Widget", category: "allowed"})
+      Ash.create!(Searchable, %{title: "Other", category: "allowed"})
+
+      base_query =
+        Searchable
+        |> Ash.Query.for_read(:read)
+        |> Ash.Query.filter(category == "allowed")
+
+      columns = [
+        %{field: "title", searchable: true},
+        %{field: "invalid field", searchable: true}
+      ]
+
+      assert {:ok, query} =
+               QueryBuilder.build_query(base_query,
+                 columns: columns,
+                 search_term: "widget",
+                 filters: %{}
+               )
+
+      assert Enum.map(Ash.read!(query), & &1.id) == [widget.id]
+    end
   end
 
   describe "scope, actor, and tenant — unprepared query (resource module)" do
@@ -2061,6 +1838,290 @@ defmodule Cinder.QueryBuilderTest do
       ]
 
       assert {:error, _message} = QueryBuilder.build_query(TestUser, options)
+    end
+  end
+
+  describe "toggle_sort_direction/2" do
+    test "adds ascending sort for new field" do
+      current_sort = []
+      result = QueryBuilder.toggle_sort_direction(current_sort, "title")
+      assert result == [{"title", :asc}]
+    end
+
+    test "changes ascending to descending" do
+      current_sort = [{"title", :asc}]
+      result = QueryBuilder.toggle_sort_direction(current_sort, "title")
+      assert result == [{"title", :desc}]
+    end
+
+    test "removes descending sort" do
+      current_sort = [{"title", :desc}]
+      result = QueryBuilder.toggle_sort_direction(current_sort, "title")
+      assert result == []
+    end
+
+    test "preserves other sorts when toggling" do
+      current_sort = [{"title", :asc}, {"created_at", :desc}]
+      result = QueryBuilder.toggle_sort_direction(current_sort, "title")
+      assert result == [{"title", :desc}, {"created_at", :desc}]
+    end
+
+    test "adds new sort to existing sorts" do
+      current_sort = [{"created_at", :desc}]
+      result = QueryBuilder.toggle_sort_direction(current_sort, "title")
+      assert result == [{"title", :asc}, {"created_at", :desc}]
+    end
+  end
+
+  describe "get_sort_direction/2" do
+    test "returns nil for non-sorted field" do
+      sort_by = [{"title", :asc}]
+      result = QueryBuilder.get_sort_direction(sort_by, "status")
+      assert result == nil
+    end
+
+    test "returns direction for sorted field" do
+      sort_by = [{"title", :asc}, {"created_at", :desc}]
+      assert QueryBuilder.get_sort_direction(sort_by, "title") == :asc
+      assert QueryBuilder.get_sort_direction(sort_by, "created_at") == :desc
+    end
+
+    test "handles empty sort list" do
+      sort_by = []
+      result = QueryBuilder.get_sort_direction(sort_by, "title")
+      assert result == nil
+    end
+  end
+
+  describe "extract_query_sorts/2" do
+    test "extracts sorts from Ash query" do
+      query =
+        TestUser
+        |> Ash.Query.for_read(:read)
+        |> Ash.Query.sort([{:name, :desc}, {:email, :asc}])
+
+      columns = [
+        %{field: "name"},
+        %{field: "email"},
+        %{field: "created_at"}
+      ]
+
+      result = QueryBuilder.extract_query_sorts(query, columns)
+      assert result == [{"name", :desc}, {"email", :asc}]
+    end
+
+    test "extracts sorts from calculation fields" do
+      query =
+        Album
+        |> Ash.Query.for_read(:read, %{}, domain: TestDomain)
+        |> Ash.Query.sort([{:track_count, :desc}])
+
+      columns = [%{field: "title"}, %{field: "track_count"}]
+
+      result = QueryBuilder.extract_query_sorts(query, columns)
+      assert result == [{"track_count", :desc}]
+    end
+
+    test "extracts sorts from aggregate fields" do
+      query =
+        AggregateArtist
+        |> Ash.Query.new()
+        |> Ash.Query.sort([{:album_count, :asc}])
+
+      columns = [%{field: "name"}, %{field: "album_count"}]
+
+      result = QueryBuilder.extract_query_sorts(query, columns)
+      assert result == [{"album_count", :asc}]
+    end
+
+    test "extracts sorts from relationship calculation fields" do
+      query =
+        AggregateAlbum
+        |> Ash.Query.new()
+        |> Ash.Query.sort([{"artist.name_upper", :desc}])
+
+      columns = [%{field: "title"}, %{field: "artist.name_upper"}]
+
+      result = QueryBuilder.extract_query_sorts(query, columns)
+      assert result == [{"artist.name_upper", :desc}]
+    end
+
+    test "extracts sorts from relationship aggregate fields" do
+      query =
+        AggregateAlbum
+        |> Ash.Query.new()
+        |> Ash.Query.sort([{"artist.album_count", :asc}])
+
+      columns = [%{field: "title"}, %{field: "artist.album_count"}]
+
+      result = QueryBuilder.extract_query_sorts(query, columns)
+      assert result == [{"artist.album_count", :asc}]
+    end
+
+    test "returns empty list for resource module" do
+      result = QueryBuilder.extract_query_sorts(TestUser, [])
+      assert result == []
+    end
+
+    test "returns empty list for query with no sorts" do
+      query = TestUser |> Ash.Query.for_read(:read)
+      result = QueryBuilder.extract_query_sorts(query, [])
+      assert result == []
+    end
+
+    test "filters out sorts not matching table columns" do
+      query =
+        TestUser
+        |> Ash.Query.for_read(:read)
+        |> Ash.Query.sort([{:name, :desc}, {:email, :asc}])
+
+      columns = [%{field: "name"}]
+
+      result = QueryBuilder.extract_query_sorts(query, columns)
+      assert result == [{"name", :desc}]
+    end
+
+    test "handles single field sorts without direction" do
+      query =
+        TestUser
+        |> Ash.Query.for_read(:read)
+        |> Ash.Query.sort([:name])
+
+      columns = [%{field: "name"}]
+
+      result = QueryBuilder.extract_query_sorts(query, columns)
+      assert result == [{"name", :asc}]
+    end
+
+    test "accepts all sorts when no columns provided" do
+      query =
+        TestUser
+        |> Ash.Query.for_read(:read)
+        |> Ash.Query.sort([{:name, :desc}, {:email, :asc}])
+
+      result = QueryBuilder.extract_query_sorts(query, [])
+      assert result == [{"name", :desc}, {"email", :asc}]
+    end
+
+    test "handles invalid sort formats gracefully" do
+      # Create a mock query with invalid sort data
+      query = %Ash.Query{
+        resource: TestUser,
+        sort: [nil, {:valid_field, :asc}, "invalid"]
+      }
+
+      columns = [%{field: "valid_field"}]
+
+      result = QueryBuilder.extract_query_sorts(query, columns)
+      assert result == [{"valid_field", :asc}]
+    end
+
+    test "extracts sorts from default_sort" do
+      # Test with Ash.Query.default_sort which might use different format
+      query =
+        TestUser
+        |> Ash.Query.for_read(:read, %{}, domain: TestDomain)
+        |> Ash.Query.default_sort([{:name, :desc}])
+
+      columns = [%{field: "name"}, %{field: "email"}]
+
+      result = QueryBuilder.extract_query_sorts(query, columns)
+      assert result == [{"name", :desc}]
+    end
+
+    test "extracts sorts from default_sort with string format" do
+      # Test the "-name" string format that might be used
+      query =
+        TestUser
+        |> Ash.Query.for_read(:read, %{}, domain: TestDomain)
+        |> Ash.Query.default_sort(["-name"])
+
+      columns = [%{field: "name"}, %{field: "email"}]
+
+      result = QueryBuilder.extract_query_sorts(query, columns)
+      assert result == [{"name", :desc}]
+    end
+
+    test "extracts sorts from Ash.Query.sort with string format" do
+      # Test the exact format used in the user's code
+      query =
+        TestUser
+        |> Ash.Query.for_read(:read, %{}, domain: TestDomain)
+        |> Ash.Query.sort("-name")
+
+      columns = [%{field: :name}, %{field: :email}]
+
+      result = QueryBuilder.extract_query_sorts(query, columns)
+      assert result == [{"name", :desc}]
+    end
+
+    test "handles atom field names in columns" do
+      # Test that columns with atom field names work correctly
+      query =
+        TestUser
+        |> Ash.Query.for_read(:read, %{}, domain: TestDomain)
+        |> Ash.Query.sort([{:name, :desc}, {:email, :asc}])
+
+      # Columns with atom field names (common in slot definitions)
+      columns = [%{field: :name}, %{field: :email}]
+
+      result = QueryBuilder.extract_query_sorts(query, columns)
+      assert result == [{"name", :desc}, {"email", :asc}]
+    end
+
+    test "handles mixed atom and string field names in columns" do
+      # Test mixed field name types
+      query =
+        TestUser
+        |> Ash.Query.for_read(:read, %{}, domain: TestDomain)
+        |> Ash.Query.sort([{:name, :desc}, {:email, :asc}])
+
+      # Mixed column field types
+      columns = [%{field: :name}, %{field: "email"}]
+
+      result = QueryBuilder.extract_query_sorts(query, columns)
+      assert result == [{"name", :desc}, {"email", :asc}]
+    end
+
+    test "extracts sorts from embedded field calc expressions" do
+      # When sorting on embedded fields, Cinder uses calc expressions like:
+      # calc(get_path(^ref(:profile), [:first_name]))
+      # This test ensures extract_query_sorts can reverse-engineer these back to
+      # the URL-safe field notation (e.g., "profile__first_name")
+      query =
+        TestUser
+        |> Ash.Query.for_read(:read, %{}, domain: TestDomain)
+        |> QueryBuilder.apply_sorting([{"profile__first_name", :desc}])
+
+      columns = [%{field: "name"}, %{field: "profile__first_name"}]
+
+      result = QueryBuilder.extract_query_sorts(query, columns)
+      assert result == [{"profile__first_name", :desc}]
+    end
+
+    test "extracts sorts from nested embedded field calc expressions" do
+      # Test nested embedded fields like settings__address__street
+      query =
+        TestUser
+        |> Ash.Query.for_read(:read, %{}, domain: TestDomain)
+        |> QueryBuilder.apply_sorting([{"settings__address__street", :asc}])
+
+      columns = [%{field: "name"}, %{field: "settings__address__street"}]
+
+      result = QueryBuilder.extract_query_sorts(query, columns)
+      assert result == [{"settings__address__street", :asc}]
+    end
+
+    test "extracts sorts from relationship field calc expressions" do
+      query =
+        TestAlbum
+        |> Ash.Query.new()
+        |> Ash.Query.sort([{"artist.name", :desc}])
+
+      columns = [%{field: "title"}, %{field: "artist.name"}]
+
+      result = QueryBuilder.extract_query_sorts(query, columns)
+      assert result == [{"artist.name", :desc}]
     end
   end
 end

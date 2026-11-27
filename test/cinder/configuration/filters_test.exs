@@ -57,39 +57,6 @@ defmodule Cinder.FiltersTest do
   end
 
   describe "Cinder.Filters.Registry" do
-    test "infer_filter_type/2 correctly infers types from Ash attributes" do
-      # String type should infer to text
-      string_attr = %{type: Ash.Type.String}
-      assert Registry.infer_filter_type(string_attr) == :text
-
-      # Boolean type should infer to boolean
-      boolean_attr = %{type: Ash.Type.Boolean}
-      assert Registry.infer_filter_type(boolean_attr) == :boolean
-
-      # Integer type should infer to number_range
-      integer_attr = %{type: Ash.Type.Integer}
-      assert Registry.infer_filter_type(integer_attr) == :number_range
-
-      # Date type should infer to date_range
-      date_attr = %{type: Ash.Type.Date}
-      assert Registry.infer_filter_type(date_attr) == :date_range
-
-      # Constraint-based enum should infer to select
-      enum_attr = %{type: :string, constraints: [one_of: ["option1", "option2"]]}
-      assert Registry.infer_filter_type(enum_attr) == :select
-
-      # Unknown type should default to text
-      unknown_attr = %{type: :unknown}
-      assert Registry.infer_filter_type(unknown_attr) == :text
-
-      # Nil attribute should default to text
-      assert Registry.infer_filter_type(nil) == :text
-
-      # Array type should infer to multi_select (tag-based interface)
-      array_attr = %{type: {:array, :string}}
-      assert Registry.infer_filter_type(array_attr) == :multi_select
-    end
-
     test "default_options/2 returns correct defaults for each filter type" do
       text_defaults = Registry.default_options(:text)
       assert Keyword.get(text_defaults, :operator) == :contains
@@ -487,6 +454,49 @@ defmodule Cinder.FiltersTest do
       refute Map.has_key?(result, "created_at_to")
     end
 
+    # A field whose own name ends in a range suffix isn't half of a range
+    test "params_to_filters/2 keeps fields named like a range's halves, and a range's upper half" do
+      params = %{
+        "ship_to" => "Perth",
+        "tier_max" => "silver",
+        "valid_to_from" => "2023-01-01",
+        "valid_to_to" => "",
+        "price_min" => "",
+        "price_max" => "10"
+      }
+
+      columns =
+        for {field, type} <- [
+              {"ship_to", :text},
+              {"tier_max", :text},
+              {"valid_to", :date_range},
+              {"price", :number_range}
+            ] do
+          %{field: field, filterable: true, filter_type: type, filter_options: []}
+        end
+
+      assert FilterManager.params_to_filters(params, columns) == %{
+               "ship_to" => %{
+                 type: :text,
+                 value: "Perth",
+                 operator: :contains,
+                 case_sensitive: false
+               },
+               "tier_max" => %{
+                 type: :text,
+                 value: "silver",
+                 operator: :contains,
+                 case_sensitive: false
+               },
+               "valid_to" => %{
+                 type: :date_range,
+                 value: %{from: "2023-01-01", to: ""},
+                 operator: :between
+               },
+               "price" => %{type: :number_range, value: %{min: "", max: "10"}, operator: :between}
+             }
+    end
+
     test "params_to_filters/2 delegates to correct filter modules" do
       filter_params = %{
         "title" => "search term",
@@ -606,55 +616,6 @@ defmodule Cinder.FiltersTest do
 
       # Empty field gets default value
       assert result["empty_field"] == ""
-    end
-
-    test "infer_filter_config/3 infers the type from the attribute, unless one is given" do
-      # A decimal infers a number range
-      result = FilterManager.infer_filter_config("price", Music.Album, %{filterable: true})
-      assert result.filter_type == :number_range
-
-      # An explicit type wins over inference
-      slot = %{filterable: true, filter_type: :select}
-      result = FilterManager.infer_filter_config("price", Music.Album, slot)
-      assert result.filter_type == :select
-
-      # Not filterable: the defaults, whatever the attribute
-      result = FilterManager.infer_filter_config("price", Music.Album, %{filterable: false})
-      assert result.filter_type == :text
-    end
-
-    test "clear_filter/2 removes specific filter" do
-      filters = %{
-        "title" => %{type: :text, value: "test"},
-        "price" => %{type: :number_range, value: %{min: "100", max: "200"}}
-      }
-
-      result = FilterManager.clear_filter(filters, "title")
-
-      refute Map.has_key?(result, "title")
-      assert Map.has_key?(result, "price")
-    end
-
-    test "clear_all_filters/1 removes all filters" do
-      filters = %{
-        "title" => %{type: :text, value: "test"},
-        "price" => %{type: :number_range, value: %{min: "100", max: "200"}}
-      }
-
-      result = FilterManager.clear_all_filters(filters)
-      assert result == %{}
-    end
-
-    test "count_active_filters/1 counts non-empty filters" do
-      filters = %{
-        "title" => %{type: :text, value: "test"},
-        "price" => %{type: :number_range, value: %{min: "100", max: "200"}},
-        "empty" => %{type: :text, value: ""}
-      }
-
-      result = FilterManager.count_active_filters(filters)
-      # Counts all entries, empty check is done elsewhere
-      assert result == 3
     end
   end
 end

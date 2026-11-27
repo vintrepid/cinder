@@ -4,12 +4,14 @@
 
 defmodule Cinder.Next do
   @moduledoc """
-  Cinder 1.0's collection, being built alongside `Cinder.collection/1`.
+  Cinder 1.0's experimental collection, developed upstream on main.
 
-  When it's finished, it becomes `Cinder.collection/1` and the old one is removed. Until
-  then it's only on `main`, not in a release, and its API may change.
+  This owned fork retains Cinder.collection alongside Cinder.Next.collection.
+  See docs/owned-upstream-review.md for its review and adoption status.
+
+  The Next API is not released and may change before upstream promotes it
+  to Cinder.collection.
   """
-
   use Phoenix.Component
 
   attr :id, :string, required: true, doc: "The collection's id, unique on the page"

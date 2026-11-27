@@ -9,6 +9,7 @@ msgstr ""
 "Plural-Forms: nplurals=2; plural=(n != 1);\n"
 
 #: lib/cinder/controls.ex
+#: lib/cinder/filter_manager.ex
 #, elixir-autogen
 msgid "Clear all"
 msgstr "Limpar todos"
@@ -255,3 +256,15 @@ msgstr[1] "Selecionar todos os %{count} resultados"
 #, elixir-autogen, elixir-format
 msgid "Try again"
 msgstr "Tentar novamente"
+
+#: lib/cinder/controls.ex
+#: lib/cinder/filter_manager.ex
+#, elixir-autogen, elixir-format
+msgid "Defaults"
+msgstr ""
+
+#: lib/cinder/controls.ex
+#: lib/cinder/filter_manager.ex
+#, elixir-autogen, elixir-format
+msgid "Show all"
+msgstr ""
