@@ -146,7 +146,7 @@ defmodule Cinder.Next.Collection do
   ## Events
 
   @impl true
-  def handle_event("sort", %{"field" => field}, socket) do
+  def handle_event("sort", %{"field" => field} = params, socket) do
     %{config: config, query: query} = socket.assigns
 
     # A field that isn't a sortable column (from a tampered event) is ignored
@@ -155,7 +155,7 @@ defmodule Cinder.Next.Collection do
         {:noreply, socket}
 
       column ->
-        sort = State.toggle_sort(query.sort, field, column.sort.cycle, config.sort.mode)
+        sort = State.toggle_sort(query.sort, field, column.sort.cycle, config.sort.mode, params)
         {:noreply, request(socket, State.first_page(%{query | sort: sort}))}
     end
   end
@@ -527,7 +527,7 @@ defmodule Cinder.Next.Collection do
         target={@myself}
       />
       <table aria-busy={ReadState.loading?(@read) && "true"}>
-        <thead>
+        <Cinder.Renderers.SortIcon.head id={"#{@id}-head"}>
           <tr>
             <th :if={@config.selectable != false}>
               <input
@@ -557,7 +557,7 @@ defmodule Cinder.Next.Collection do
               <% end %>
             </th>
           </tr>
-        </thead>
+        </Cinder.Renderers.SortIcon.head>
         <tbody>
           <tr :for={record <- @page.records}>
             <td :if={@config.selectable != false}>

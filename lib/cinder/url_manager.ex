@@ -82,10 +82,10 @@ defmodule Cinder.UrlManager do
       end
 
     state_with_sort =
-      if Enum.empty?(sort_by) do
-        state_with_page_size
-      else
+      if sort_by != [] or Map.get(state, :explicitly_unsorted?, false) do
         Map.put(state_with_page_size, :sort, encode_sort(sort_by))
+      else
+        state_with_page_size
       end
 
     # Add search if not empty

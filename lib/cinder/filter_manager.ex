@@ -72,6 +72,30 @@ defmodule Cinder.FilterManager do
     end
   end
 
+  defp render_filter_controls_compact(%{filter_mode: mode} = assigns)
+       when mode in [:toggle, :toggle_open] do
+    controls = Cinder.Controls.build_controls_data(assigns)
+    assigns = assign(assigns, :controls_data, controls)
+
+    ~H"""
+    <.filter_container table_id={@table_id} theme={@theme}>
+      <form id={"#{@table_id}-filter-form"} phx-change="filter_change" phx-submit="filter_change" phx-target={@target}>
+        <div class={@theme.filter_inputs_class} data-key="filter_inputs_class">
+          <Cinder.Controls.render_search :if={@controls_data.search} search={@controls_data.search} theme={@theme} target={@target} compact />
+          <Cinder.Controls.render_header :if={@controls_data.filters != []} {@controls_data} />
+        </div>
+        <div :if={@controls_data.filters != []} id={"#{@table_id}-filter-body"} class={if @filter_mode == :toggle, do: "hidden"}>
+          <div class={@theme.filter_inputs_class} data-key="filter_inputs_class">
+            <Cinder.Controls.render_filter :for={{_key, filter} <- @controls_data.filters}
+              filter={filter} theme={@theme} target={@target}
+              filter_values={@controls_data.filter_values} raw_filter_params={@controls_data.raw_filter_params} compact />
+          </div>
+        </div>
+      </form>
+    </.filter_container>
+    """
+  end
+
   defp render_filter_controls_compact(assigns) do
     controls_data = Cinder.Controls.build_controls_data(assigns)
     has_content = controls_data.filters != [] or controls_data.search != nil

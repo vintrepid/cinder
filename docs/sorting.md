@@ -52,9 +52,17 @@ cycle's first direction. All of Ash's directions work: `:asc`, `:desc`, `:asc_ni
 
 ## Sorting by Several Columns
 
-Clicking a second column adds to the sort: the column you click becomes the main sort, and the
-columns you sorted by before only order the records it leaves tied. With
-`sort_mode={:exclusive}` (or `"exclusive"`), clicking a column replaces the sort instead:
+An ordinary click cycles that column and clears the other sorts. Hold Shift
+while clicking another column to append a tie-breaker. Shift-clicking an
+existing sort cycles or removes it in place. The URL preserves the column order
+and directions when you share or reopen the list.
+
+This behavior is called `:shift_multi`. Cinder's standard table header captures
+the modifier through the colocated hooks registered by `mix cinder.install`.
+Applications that already supply `metadata.click` with a boolean `shiftKey`
+are also supported. For collections that always append tie-breakers, declare
+`sort_mode={:additive}`. To restrict the URL to one sort, declare
+`sort_mode={:exclusive}`.
 
 ```heex
 <Cinder.collection resource={MyApp.User} actor={@current_user} sort_mode={:exclusive}>

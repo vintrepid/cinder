@@ -49,7 +49,7 @@ defmodule Cinder.Next.Config do
     query_opts: [],
     search: nil,
     pagination: nil,
-    sort: %{mode: :additive, default: []}
+    sort: %{mode: :shift_multi, default: []}
   ]
 
   @doc """
@@ -111,7 +111,7 @@ defmodule Cinder.Next.Config do
       translate_error: options[:translate_error],
       bulk_actions: bulk_actions!(source, bulk_action_slots, options),
       sort: %{
-        mode: options[:sort][:mode] || :additive,
+        mode: options[:sort][:mode] || :shift_multi,
         default: default_sort(source, fields, columns)
       }
     }

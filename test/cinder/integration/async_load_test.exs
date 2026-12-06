@@ -301,7 +301,9 @@ defmodule Cinder.Integration.AsyncLoadTest do
     # The first load was synchronous, so the rows are already here.
     assert html =~ "Async Album"
 
-    sort = fn -> view |> element(~s|div[phx-value-key="title"]|) |> render_click() end
+    sort = fn ->
+      view |> element(~s([phx-click="toggle_sort"][phx-value-key="title"])) |> render_click()
+    end
 
     # Sort ascending, which matches the insertion order the rows already have.
     sort.()

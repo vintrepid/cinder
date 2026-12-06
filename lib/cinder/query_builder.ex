@@ -944,6 +944,14 @@ defmodule Cinder.QueryBuilder do
     end
   end
 
+  @doc false
+  def click_sort_mode(_mode, %{"cinder_shift" => "true"}), do: :additive
+
+  def click_sort_mode(:shift_multi, %{"shiftKey" => true}), do: :additive
+  def click_sort_mode(:shift_multi, _params), do: :exclusive
+  def click_sort_mode(_mode, %{"shiftKey" => true}), do: :additive
+  def click_sort_mode(mode, _params), do: mode
+
   defp add_sort(_current_sort, key, direction, :exclusive), do: [{key, direction}]
   defp add_sort(current_sort, key, direction, :additive), do: current_sort ++ [{key, direction}]
 

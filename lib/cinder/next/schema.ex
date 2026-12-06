@@ -34,9 +34,10 @@ defmodule Cinder.Next.Schema do
         {:keyword_list,
          [
            mode: [
-             type: {:in, [:additive, :exclusive]},
-             default: :additive,
-             doc: "Whether a column clicked adds to the sort (`:additive`) or replaces it."
+             type: {:in, [:additive, :exclusive, :shift_multi]},
+             default: :shift_multi,
+             doc:
+               "How a header combines sort fields. With :shift_multi, Shift-click appends to the current sort."
            ]
          ]},
       default: [],

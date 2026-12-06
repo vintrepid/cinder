@@ -193,8 +193,8 @@ defmodule Cinder.Next.ConfigTest do
                [{"title", true}, {"added_at", true}, {"price", false}]
     end
 
-    test "the sort mode is additive unless given" do
-      assert build([field("title")]).sort.mode == :additive
+    test "the sort mode defaults to plain replacement with Shift-click for additional fields" do
+      assert build([field("title")]).sort.mode == :shift_multi
       options = [id: "albums", resource: Music.Album, sort: [mode: :exclusive]]
       assert build([field("title")], options).sort.mode == :exclusive
     end
@@ -236,7 +236,7 @@ defmodule Cinder.Next.ConfigTest do
 
         assert_raise ArgumentError,
                      ~s(<Cinder.Next.collection id="albums">: invalid value for :mode option: ) <>
-                       "expected one of [:additive, :exclusive], " <>
+                       "expected one of [:additive, :exclusive, :shift_multi], " <>
                        "got: #{inspect(mode)} (in options [:sort])",
                      fn -> build([field("title")], options) end
       end

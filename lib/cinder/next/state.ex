@@ -72,7 +72,18 @@ defmodule Cinder.Next.State do
   (`mode`), the column clicked becomes the main sort and the others break its
   ties; exclusive, it's the only sort.
   """
-  def toggle_sort(sort, field, cycle, mode) do
+  def toggle_sort(sort, field, cycle, mode, params \\ %{})
+
+  def toggle_sort(sort, field, cycle, :shift_multi, params) do
+    Cinder.QueryBuilder.toggle_sort_with_cycle(
+      sort,
+      field,
+      cycle,
+      Cinder.QueryBuilder.click_sort_mode(:shift_multi, params)
+    )
+  end
+
+  def toggle_sort(sort, field, cycle, mode, _params) do
     others = Enum.reject(sort, &match?({^field, _direction}, &1))
 
     case {next_direction(cycle, List.keyfind(sort, field, 0)), mode} do

@@ -150,7 +150,8 @@ defmodule Cinder.UrlSync do
   end
 
   # The old shell's message: remove with the old shell
-  defp info_hook({:table_state_change, _table_id, encoded_state}, socket) do
+  defp info_hook({:table_state_change, table_id, encoded_state}, socket) do
+    persist_state(socket, table_id, encoded_state)
     current_uri = get_in(socket.assigns, [:url_state, :uri])
     {:halt, update_url(socket, encoded_state, current_uri)}
   end
@@ -388,7 +389,7 @@ defmodule Cinder.UrlSync do
   defp remove_empty_params(params) do
     params
     |> Enum.reject(fn {k, v} ->
-      is_nil(v) or v == "" or {k, v} == {"page", "1"}
+      is_nil(v) or (v == "" and k != "sort") or {k, v} == {"page", "1"}
     end)
     |> Enum.into(%{})
   end

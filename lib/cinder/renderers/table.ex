@@ -39,7 +39,7 @@ defmodule Cinder.Renderers.Table do
     assigns = assign_new(assigns, :row_detail_slot, fn -> [] end)
 
     ~H"""
-    <div class={[@theme.container_class, "relative"]} data-key="container_class">
+    <div class={[@theme.container_class, "relative"]} data-key="container_class" data-density={assigns[:density]}>
       <%= if Map.get(assigns, :sticky_toolbar, false) do %>
         <.sticky_toolbar assigns={assigns} />
       <% else %>
@@ -80,7 +80,7 @@ defmodule Cinder.Renderers.Table do
       <!-- Main table -->
       <div class={@theme.table_wrapper_class} data-key="table_wrapper_class">
         <table class={@theme.table_class} data-key="table_class">
-          <thead class={thead_class(assigns)} data-key="thead_class">
+          <SortIcon.head id={"#{@id}-head"} class={thead_class(assigns)} data-key="thead_class">
             <tr class={@theme.header_row_class} data-key="header_row_class">
               <th
                 :if={Selection.enabled?(@selectable)}
@@ -106,7 +106,7 @@ defmodule Cinder.Renderers.Table do
                 class={[@theme.th_class, column.class]}
                 data-key="th_class"
               >
-                <div
+                <button type="button"
                   :if={column.sortable}
                   class={["cursor-pointer select-none", (@show_loading_state && "opacity-75") || ""]}
                   phx-click="toggle_sort"
@@ -121,13 +121,13 @@ defmodule Cinder.Renderers.Table do
                       loading={@show_loading_state}
                     />
                   </span>
-                </div>
+                </button>
                 <div :if={not column.sortable}>
                   {column.label}
                 </div>
               </th>
             </tr>
-          </thead>
+          </SortIcon.head>
           <tbody
             id={"#{@id}-stream"}
             phx-update={if has_slot?(assigns, :row_detail_slot), do: nil, else: "stream"}

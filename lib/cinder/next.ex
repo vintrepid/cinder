@@ -31,7 +31,7 @@ defmodule Cinder.Next do
 
   attr :sort, :list,
     default: [],
-    doc: "How the collection sorts: `[mode: :additive | :exclusive]`"
+    doc: "How the collection sorts: `[mode: :shift_multi | :additive | :exclusive]`"
 
   attr :search, :list,
     default: [],
@@ -166,8 +166,10 @@ defmodule Cinder.Next do
   then unsorted, by default. A cycle without `nil` is never unsorted, so the collection
   starts sorted by that column. The collection also starts with its query's own sorts.
 
-  By default (`mode: :additive`), the column clicked last is the main sort, and the
-  ones clicked before it break ties. With `mode: :exclusive`, it's the only sort.
+  The default `mode: :shift_multi` makes a plain click sort only by that column.
+  Shift-click appends a column as a tie-breaker or cycles its existing position.
+  With `mode: :additive`, the last column clicked becomes the main sort and earlier
+  columns break ties. With `mode: :exclusive`, the last column clicked is the only sort.
 
   ## Filters
 

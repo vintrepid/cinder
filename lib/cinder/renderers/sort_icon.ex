@@ -42,6 +42,29 @@ defmodule Cinder.Renderers.SortIcon do
     """
   end
 
+  attr :id, :string, required: true
+  attr :rest, :global
+  slot :inner_block, required: true
+
+  @doc false
+  def head(assigns) do
+    ~H"""
+    <thead id={@id} phx-hook=".SortModifiers" {@rest}>
+      {render_slot(@inner_block)}
+      <script :type={Phoenix.LiveView.ColocatedHook} name=".SortModifiers">
+        export default {
+          mounted() {
+            this.el.addEventListener("click", event => {
+              const heading = event.target.closest("[phx-click='toggle_sort'], [phx-click='sort']")
+              if (heading) heading.setAttribute("phx-value-cinder_shift", String(event.shiftKey))
+            }, true)
+          }
+        }
+      </script>
+    </thead>
+    """
+  end
+
   defp icon(%{name: _, class: _} = assigns) do
     ~H"""
     <span class={[@name, @class]} />

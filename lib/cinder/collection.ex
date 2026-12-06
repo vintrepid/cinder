@@ -137,6 +137,17 @@ defmodule Cinder.Collection do
   require Logger
 
   # Shared attributes for all layouts
+  attr(:profile, :atom,
+    default: nil,
+    doc: "Name of a Cinder.ResourceProfile declaration on the Ash resource"
+  )
+
+  attr(:density, :atom,
+    default: nil,
+    values: [:compact, :normal, nil],
+    doc: "Table density exposed on the themed container"
+  )
+
   attr(:resource, :atom,
     default: nil,
     doc: "The Ash resource to query (use either resource or query, not both)"
@@ -282,10 +293,10 @@ defmodule Cinder.Collection do
   )
 
   attr(:sort_mode, :any,
-    default: :additive,
-    values: [:additive, :exclusive, "additive", "exclusive"],
+    default: :shift_multi,
+    values: [:shift_multi, :additive, :exclusive, "shift_multi", "additive", "exclusive"],
     doc:
-      "How sorting by another column combines with the current sort: :additive adds to it, :exclusive replaces it (also accepts strings)"
+      "By default a click sorts only that column and Shift-click adds a tie-breaker. :additive appends on every click; :exclusive accepts only one URL sort."
   )
 
   attr(:loading_message, :string, default: nil, doc: "Message to show while loading")
@@ -360,6 +371,8 @@ defmodule Cinder.Collection do
   )
 
   slot :col do
+    attr(:key, :atom, doc: "Name of a display-only column in the resource profile")
+
     attr(:field, :string,
       required: false,
       doc: "Field name (supports dot notation for relationships or `__` for embedded attributes)"
@@ -480,6 +493,8 @@ defmodule Cinder.Collection do
   slot(:error, required: false, doc: "Custom error state content")
 
   def collection(assigns) do
+    assigns = Cinder.ResourceProfile.apply_to(assigns)
+
     assigns =
       assigns
       |> assign_new(:id, fn -> "cinder-collection" end)
@@ -638,6 +653,7 @@ defmodule Cinder.Collection do
         show_sort={@show_sort}
         show_pagination={@show_pagination}
         sticky_toolbar={@sticky_toolbar}
+        density={assigns[:density]}
         loading_message={@loading_message}
         filters_label={@filters_label}
         sort_label={@sort_label}
@@ -1179,7 +1195,7 @@ defmodule Cinder.Collection do
   defp normalize_sort_mode("additive"), do: :additive
   defp normalize_sort_mode(:exclusive), do: :exclusive
   defp normalize_sort_mode(:additive), do: :additive
-  defp normalize_sort_mode(_), do: :additive
+  defp normalize_sort_mode(_), do: :shift_multi
 
   defp normalize_show_filters("toggle"), do: :toggle
   defp normalize_show_filters("toggle_open"), do: :toggle_open

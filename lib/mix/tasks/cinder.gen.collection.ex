@@ -4,64 +4,39 @@
 
 if Code.ensure_loaded?(Igniter) do
   defmodule Mix.Tasks.Cinder.Gen.Collection do
-    @compile {:no_warn_undefined, [{MaestroTool.HEExParser, :parse, 1}]}
-
-    @example """
-    mix cinder.gen.collection MyAppWeb.UsersLive MyApp.Accounts.User
-    mix cinder.gen.collection MyAppWeb.UsersLive MyApp.Accounts.User --bulk-actions approve,destroy
-    mix cinder.gen.collection MyAppWeb.GuidesLive MyApp.Ops.Guide --theme daisy_ui --route /admin/guides
-    """
-    @shortdoc "Generate (or update) a LiveView with a Cinder collection table for an Ash resource."
+    @shortdoc "Generate or reconcile a Cinder table from its Ash resource profile"
     @moduledoc """
-    Idempotent generator for a LiveView that renders a `<Cinder.collection>`
-    of an Ash resource.
+    Generates a named `cinder_collection/1` declaration on a local Ash resource and
+    a LiveView that consumes it. Existing tables retain custom cells, controls,
+    actions, and surrounding content. Conflicting options are reported for review.
 
-    Re-running the task on an existing module re-derives the `render/1`
-    template from the resource. The HEEx template is built and validated
-    via `MaestroTool.HEExParser` (no regex on closing tags). Module
-    splicing is done with `Igniter` + `Sourceror`.
+        mix cinder.gen.collection MyAppWeb.UsersLive MyApp.Accounts.User --profile staff --dry-run
+        mix cinder.gen.collection MyAppWeb.UsersLive MyApp.Accounts.User --profile staff --yes
+        mix cinder.gen.collection MyAppWeb.UsersLive MyApp.Accounts.User --profile staff --check
 
-    ## Example
-
-    ```bash
-    #{@example}
-    ```
-
-    ## Options
-
-    * `--theme` — Cinder theme name (default: `daisy_ui`)
-    * `--page-size` — Items per page (default: `25`)
-    * `--bulk-actions` — Comma-separated Ash action names to render as
-      `<:bulk_action>` slots. **Bulk actions are only emitted when this
-      flag is provided.** Per-app default is no selection / no slots.
-      Each named action must already exist on the resource.
-    * `--route` — Route path to print as a copy/paste reminder (does
-      not edit your router yet)
-    * `--action` — Ash read action to use (default: primary read)
-
-    ## Idempotency contract
-
-    - Module doesn't exist → creates it.
-    - Module exists, no `render/1` → splices one in.
-    - Module exists, `render/1` matches generated → no-op.
-    - Module exists, `render/1` differs → replaces it (re-generated from
-      resource truth).
-
-    The resource is the source of truth. Don't hand-edit columns; change
-    the resource and re-run.
+    Use `--id` for a specific existing table. `--action`, `--page-size`, `--theme`
+    and `--selectable` configure the initial scaffold. `--bulk-actions` accepts
+    comma-separated resource actions. `--detail-path /users/:ref` links through
+    `Resource.url_ref/1`. `--route` prints a router hint. The default profile is
+    `:default`. A profile already defined on the resource takes precedence.
     """
-
     use Igniter.Mix.Task
+    alias Igniter.Project.Module, as: Modules
+    alias Sourceror.Zipper
+    alias Cinder.CollectionGenerator, as: Generator
 
     @impl Igniter.Mix.Task
     def info(_argv, _parent) do
       %Igniter.Mix.Task.Info{
         positional: [:live_view, :resource],
-        example: @example,
         schema: [
+          profile: :string,
+          id: :string,
           theme: :string,
           page_size: :integer,
           bulk_actions: :string,
+          selectable: :boolean,
+          detail_path: :string,
           route: :string,
           action: :string
         ]
@@ -70,288 +45,252 @@ if Code.ensure_loaded?(Igniter) do
 
     @impl Igniter.Mix.Task
     def igniter(igniter) do
-      %{live_view: lv_arg, resource: resource_arg} = igniter.args.positional
-      opts = igniter.args.options
+      %{positional: %{live_view: view_arg, resource: resource_arg}, options: opts} = igniter.args
+      view = Modules.parse(view_arg)
+      resource = Modules.parse(resource_arg)
 
-      lv_module = Igniter.Project.Module.parse(lv_arg)
-      resource = Igniter.Project.Module.parse(resource_arg)
+      unless Code.ensure_loaded?(resource) and Spark.Dsl.is?(resource, Ash.Resource),
+        do:
+          Mix.raise(
+            "Compile the Ash resource #{inspect(resource)} before generating its collection."
+          )
 
-      ensure_resource_compiled!(resource)
+      name = Keyword.get(opts, :profile, "default") |> String.to_atom()
+      {igniter, config} = profile(igniter, resource, name, opts)
+      {template, slots} = collection(resource, name, config, opts)
 
-      template = build_template(resource, opts)
-      validate_template!(template)
+      options =
+        Keyword.merge(opts,
+          profile: name,
+          profile_config: config,
+          insert: template,
+          requested_slots: slots
+        )
 
-      igniter
-      |> upsert_live_view(lv_module, resource, template)
-      |> maybe_print_route_hint(opts, lv_arg)
-    end
+      {exists?, igniter} = Modules.module_exists(igniter, view)
 
-    # --- Resource introspection ---
-
-    defp ensure_resource_compiled!(resource) do
-      unless Code.ensure_loaded?(resource) do
-        Mix.raise("""
-        Resource #{inspect(resource)} not loaded. Make sure it compiles before running this task.
-        """)
-      end
-
-      unless Spark.Dsl.is?(resource, Ash.Resource) do
-        Mix.raise("""
-        #{inspect(resource)} is not an Ash.Resource.
-        """)
-      end
-    end
-
-    defp public_attributes(resource) do
-      resource
-      |> Ash.Resource.Info.public_attributes()
-      |> Enum.reject(&(&1.name in [:id, :inserted_at, :updated_at]))
-    end
-
-    defp validate_bulk_actions!(resource, bulk_action_names) do
-      action_set =
-        resource
-        |> Ash.Resource.Info.actions()
-        |> MapSet.new(& &1.name)
-
-      missing = Enum.reject(bulk_action_names, &MapSet.member?(action_set, &1))
-
-      if missing != [] do
-        Mix.raise("""
-        --bulk-actions referenced action(s) that don't exist on #{inspect(resource)}: #{inspect(missing)}.
-        Add them to the resource first, then re-run.
-        """)
-      end
-
-      bulk_action_names
-    end
-
-    # --- Template construction ---
-
-    defp build_template(resource, opts) do
-      theme = Keyword.get(opts, :theme, "daisy_ui")
-      page_size = Keyword.get(opts, :page_size, 25)
-      action = Keyword.get(opts, :action)
-
-      bulk_action_names =
-        case Keyword.get(opts, :bulk_actions) do
-          nil ->
-            []
-
-          csv ->
-            csv
-            |> String.split(",", trim: true)
-            |> Enum.map(&String.to_atom(String.trim(&1)))
-            |> then(&validate_bulk_actions!(resource, &1))
+      igniter =
+        if exists? do
+          update_view(igniter, view, resource, template, options)
+        else
+          Modules.create_module(igniter, view, view_body(view, resource, name, template))
         end
 
-      attrs = public_attributes(resource)
-      let_var = let_var_for(resource)
+      if opts[:route],
+        do:
+          Igniter.add_notice(igniter, ~s(Add to your router: live "#{opts[:route]}", #{view_arg})),
+        else: igniter
+    end
 
-      cols_iodata =
-        Enum.map_join(attrs, "\n", fn attr ->
-          filter = filter_attr(attr)
-          sort = if sortable?(attr), do: " sort", else: ""
+    defp profile(igniter, resource, name, opts) do
+      if config = existing_profile(resource, name) do
+        {igniter, config}
+      else
+        id =
+          opts[:id] ||
+            (resource |> Module.split() |> List.last() |> Macro.underscore()) <> "-table"
 
-          ~s|        <:col :let={#{let_var}} field="#{attr.name}"#{filter}#{sort}>{#{let_var}.#{attr.name}}</:col>|
+        fields =
+          resource
+          |> Ash.Resource.Info.public_attributes()
+          |> Enum.reject(&(&1.name in [:id, :inserted_at, :updated_at] or &1.sensitive?))
+
+        columns = Enum.map(fields, &{&1.name, column_options(&1)})
+
+        columns =
+          if opts[:detail_path], do: [open: [field: nil, label: "Open"]] ++ columns, else: columns
+
+        action =
+          if opts[:action],
+            do: String.to_existing_atom(opts[:action]),
+            else: Ash.Resource.Info.primary_action!(resource, :read).name
+
+        unless match?(%{type: :read}, Ash.Resource.Info.action(resource, action)),
+          do: Mix.raise("Expected a read action, got #{inspect(action)}")
+
+        config = [
+          id: id,
+          action: action,
+          persist_key: id,
+          density: :compact,
+          sticky_toolbar: true,
+          show_filters: :toggle,
+          search: true,
+          page_size: opts[:page_size] || [default: 25, options: [25, 50, 100]],
+          columns: columns
+        ]
+
+        config = if opts[:theme], do: Keyword.put(config, :theme, opts[:theme]), else: config
+
+        config =
+          if opts[:selectable] || opts[:bulk_actions],
+            do: Keyword.put(config, :selectable, true),
+            else: config
+
+        behaviour =
+          unless function_exported?(resource, :cinder_collection, 1),
+            do: "@behaviour Cinder.ResourceProfile\n@impl Cinder.ResourceProfile"
+
+        code = """
+        #{behaviour}
+        def cinder_collection(#{inspect(name)}), do: #{inspect(config, limit: :infinity)}
+        """
+
+        case Modules.find_and_update_module(igniter, resource, fn zipper ->
+               new =
+                 if function_exported?(resource, :cinder_collection, 1) do
+                   {:ok, clause} =
+                     Igniter.Code.Function.move_to_def(zipper, :cinder_collection, 1, target: :at)
+
+                   Igniter.Code.Common.add_code(clause, code, placement: :before)
+                 else
+                   Igniter.Code.Common.add_code(zipper, code)
+                 end
+
+               {:ok, new}
+             end) do
+          {:ok, updated} ->
+            {updated, config}
+
+          {:error, _} ->
+            Mix.raise(
+              "Declare cinder_collection(#{inspect(name)}) in the project that owns #{inspect(resource)} first."
+            )
+        end
+      end
+    end
+
+    defp existing_profile(resource, name) do
+      if function_exported?(resource, :cinder_collection, 1),
+        do: Cinder.ResourceProfile.fetch!(resource, name)
+    rescue
+      error in FunctionClauseError ->
+        if error.module == resource and error.function == :cinder_collection and error.arity == 1,
+          do: nil,
+          else: reraise(error, __STACKTRACE__)
+    end
+
+    defp column_options(attr) do
+      sortable =
+        attr.type in [
+          Ash.Type.String,
+          Ash.Type.Integer,
+          Ash.Type.Decimal,
+          Ash.Type.Boolean,
+          Ash.Type.Atom,
+          Ash.Type.Date,
+          Ash.Type.UtcDatetime,
+          Ash.Type.UtcDatetimeUsec
+        ]
+
+      Enum.reject([sort: sortable, filter: sortable], fn {_k, value} -> !value end)
+    end
+
+    defp collection(resource, profile, config, opts) do
+      actions =
+        String.split(opts[:bulk_actions] || "", ",", trim: true) |> Enum.map(&String.trim/1)
+
+      bulk =
+        Enum.map(actions, fn name ->
+          action =
+            Enum.find(Ash.Resource.Info.actions(resource), &(Atom.to_string(&1.name) == name))
+
+          unless match?(%{type: t} when t in [:update, :destroy], action),
+            do: Mix.raise("Unknown bulk update or destroy action #{name}")
+
+          {"bulk_action", "action", action.name,
+           ~s|<:bulk_action action={#{inspect(action.name)}} label="#{Phoenix.Naming.humanize(name)} ({count})" />|}
         end)
 
-      bulk_iodata =
-        case bulk_action_names do
-          [] ->
-            ""
+      detail =
+        if path = opts[:detail_path] do
+          unless match?({:ok, nil}, Keyword.fetch(config[:columns][:open] || [], :field)),
+            do:
+              Mix.raise("--detail-path requires an :open display column on the resource profile.")
 
-          actions ->
-            actions
-            |> Enum.map_join("\n", fn name ->
-              ~s|        <:bulk_action action={:#{name}} label="#{humanize(name)} ({count})" />|
-            end)
-            |> Kernel.<>("\n")
+          unless function_exported?(resource, :url_ref, 1) and String.starts_with?(path, "/") and
+                   String.ends_with?(path, "/:ref"),
+                 do:
+                   Mix.raise(
+                     "--detail-path requires /path/:ref and #{inspect(resource)}.url_ref/1"
+                   )
+
+          prefix = String.replace_suffix(path, ":ref", "")
+
+          {"col", "key", :open,
+           ~s|<:col key={:open} :let={record}><.link navigate={#{inspect(prefix)} <> #{inspect(resource)}.url_ref(record)}>Open</.link></:col>|}
         end
 
-      selectable_attr = if bulk_action_names == [], do: "", else: "\n          selectable"
-      action_attr = if action, do: "\n          action={:#{action}}", else: ""
+      slots = bulk ++ List.wrap(detail)
 
-      """
-      <Cinder.collection
-          id="#{table_id(resource)}"
-          resource={#{inspect(resource)}}
-          actor={@current_user}
-          page_size={#{page_size}}
-          theme="#{theme}"
-          url_state={@url_state}#{selectable_attr}#{action_attr}
-        >
-      #{bulk_iodata}#{cols_iodata}
-        </Cinder.collection>\
-      """
+      if (actions != [] || opts[:selectable]) && !config[:selectable],
+        do: Mix.raise("Declare selectable: true on the resource profile to enable selection.")
+
+      attrs =
+        ~s|resource={#{inspect(resource)}} profile={#{inspect(profile)}} actor={@current_user} url_state={@url_state}|
+
+      markup =
+        if slots == [],
+          do: "<Cinder.collection #{attrs} />",
+          else:
+            "<Cinder.collection #{attrs}>\n#{Enum.map_join(slots, "\n", &elem(&1, 3))}\n</Cinder.collection>"
+
+      {markup, slots}
     end
 
-    defp let_var_for(resource),
-      do: resource |> Module.split() |> List.last() |> Macro.underscore()
-
-    defp table_id(resource), do: let_var_for(resource) <> "-table"
-
-    defp humanize(name) when is_atom(name) do
-      name
-      |> Atom.to_string()
-      |> String.replace("_", " ")
-      |> String.capitalize()
-    end
-
-    defp filter_attr(%{type: Ash.Type.Atom, constraints: c}) do
-      if c[:one_of], do: " filter={:select}", else: " filter"
-    end
-
-    defp filter_attr(%{type: Ash.Type.Boolean}), do: " filter={:boolean}"
-    defp filter_attr(%{type: Ash.Type.String}), do: " filter"
-    defp filter_attr(_), do: ""
-
-    defp sortable?(%{type: type}) do
-      type in [
-        Ash.Type.String,
-        Ash.Type.Integer,
-        Ash.Type.Atom,
-        Ash.Type.DateTime,
-        Ash.Type.UtcDatetimeUsec,
-        Ash.Type.Date
-      ]
-    end
-
-    # Validates we produced parseable HEEx. No regex; uses the LV
-    # tokenizer via maestro_tool's HEExParser.
-    defp validate_template!(template) do
-      case MaestroTool.HEExParser.parse(template) do
-        {:ok, _tree} ->
-          :ok
-
-        {:error, message} ->
-          Mix.raise("""
-          Generated HEEx failed to parse: #{message}
-
-          Template:
-          #{template}
-          """)
-      end
-    end
-
-    # --- Module upsert via Igniter ---
-
-    defp upsert_live_view(igniter, lv_module, resource, template) do
-      web_module = web_module_for(lv_module)
-
-      case Igniter.Project.Module.module_exists(igniter, lv_module) do
-        {true, igniter} ->
-          # Module exists — replace render/1 with our generated one
-          Igniter.Project.Module.find_and_update_module!(igniter, lv_module, fn zipper ->
-            replace_or_insert_render(zipper, template)
-          end)
-
-        {false, igniter} ->
-          Igniter.Project.Module.create_module(
-            igniter,
-            lv_module,
-            new_module_body(web_module, resource, template)
-          )
-      end
-    end
-
-    defp web_module_for(lv_module) do
-      [base | _] = Module.split(lv_module)
-
-      if String.ends_with?(base, "Web"),
-        do: Module.concat([base]),
-        else: Module.concat([base <> "Web"])
-    end
-
-    defp new_module_body(web_module, resource, template) do
-      """
-      use #{inspect(web_module)}, :live_view
-      use Cinder.UrlSync
-
-      @impl true
-      def mount(_params, _session, socket) do
-        {:ok, socket}
-      end
-
-      @impl true
-      def handle_params(params, uri, socket) do
-        socket = Cinder.UrlSync.handle_params(params, uri, socket)
-        {:noreply, socket}
-      end
-
-      @impl true
-      def render(assigns) do
-        ~H\"\"\"
-        <Layouts.app flash={@flash} current_user={@current_user}>
-      #{indent(template, "    ")}
-        </Layouts.app>
-        \"\"\"
-      end
-
-      # Resource: #{inspect(resource)}
-      """
-    end
-
-    defp indent(text, prefix) do
-      text
-      |> String.split("\n")
-      |> Enum.map_join("\n", fn
-        "" -> ""
-        line -> prefix <> line
+    defp update_view(igniter, view, resource, template, opts) do
+      Modules.find_and_update_module!(igniter, view, fn zipper ->
+        case Igniter.Code.Function.move_to_def(zipper, :render, 1) do
+          :error -> {:ok, Igniter.Code.Common.add_code(zipper, render(template))}
+          {:ok, body} -> update_render(body, resource, opts)
+        end
       end)
     end
 
-    # AST surgery: find `def render(assigns) do ~H"""...""" end`, replace
-    # the sigil body with our template; if not found, append a render/1
-    # function. No string surgery on the surrounding module.
-    defp replace_or_insert_render(zipper, template) do
-      case Igniter.Code.Function.move_to_def(zipper, :render, 1) do
-        {:ok, render_zipper} ->
-          {:ok, replace_render_body(render_zipper, template)}
-
-        :error ->
-          {:ok,
-           Igniter.Code.Common.add_code(
-             zipper,
-             Sourceror.parse_string!("""
-             @impl true
-             def render(assigns) do
-               ~H\"\"\"
-             #{indent(template, "  ")}
-               \"\"\"
-             end
-             """)
-           )}
-      end
-    end
-
-    # Replace the body of an existing render/1 function. We swap the
-    # entire body (the `do` block) with one that contains our regenerated
-    # H sigil. Using Sourceror replace keeps everything else intact.
-    defp replace_render_body(render_zipper, template) do
-      new_body =
-        Sourceror.parse_string!("""
-        def render(assigns) do
-          ~H\"\"\"
-        #{indent(template, "  ")}
-          \"\"\"
-        end
-        """)
-
-      Sourceror.Zipper.replace(render_zipper, new_body)
-    end
-
-    defp maybe_print_route_hint(igniter, opts, lv_arg) do
-      case Keyword.get(opts, :route) do
+    defp update_render(body, resource, opts) do
+      case Zipper.find(Zipper.zip(Zipper.node(body)), &match?({:sigil_H, _, _}, &1)) do
         nil ->
-          igniter
+          {:error,
+           "render/1 has no inline HEEx template. Apply the profile in its owning template."}
 
-        path ->
-          Igniter.add_notice(
-            igniter,
-            ~s|Add to your router: live "#{path}", #{lv_arg}|
-          )
+        local ->
+          {:sigil_H, meta, [{:<<>>, str_meta, [template]}, modifiers]} = Zipper.node(local)
+
+          case Generator.reconcile(template, resource, opts) do
+            {:ok, ^template} ->
+              {:ok, body}
+
+            {:ok, changed} ->
+              changed_sigil = {:sigil_H, meta, [{:<<>>, str_meta, [changed]}, modifiers]}
+              new_body = local |> Zipper.replace(changed_sigil) |> Zipper.root()
+              {:ok, Zipper.replace(body, new_body)}
+
+            {:error, reason} ->
+              {:error, reason}
+          end
       end
+    end
+
+    defp render(template) do
+      ~s|@impl true\ndef render(assigns) do\n  ~H\"\"\"\n  <Layouts.app flash={@flash} current_user={@current_user}>\n    #{template}\n  </Layouts.app>\n  \"\"\"\nend|
+    end
+
+    defp view_body(view, resource, name, template) do
+      [base | _] = Module.split(view)
+      web = if String.ends_with?(base, "Web"), do: base, else: base <> "Web"
+
+      """
+      use #{web}, :live_view
+      use Cinder.UrlSync
+
+      @impl true
+      def handle_params(params, uri, socket) do
+        opts = Cinder.ResourceProfile.persistence(#{inspect(resource)}, #{inspect(name)}, socket.assigns.current_user)
+        {:noreply, Cinder.UrlSync.handle_params(params, uri, socket, opts)}
+      end
+
+      #{render(template)}
+      """
     end
   end
 end

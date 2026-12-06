@@ -685,7 +685,7 @@ defmodule Cinder.LiveComponent do
         socket.assigns.sort_by,
         column.field,
         column.sort_cycle,
-        if(params["shiftKey"], do: :additive, else: socket.assigns.sort_mode)
+        Cinder.QueryBuilder.click_sort_mode(socket.assigns.sort_mode, params)
       )
 
     # Check if URL sync is enabled
@@ -1122,6 +1122,7 @@ defmodule Cinder.LiveComponent do
     pagination_mode = socket.assigns.pagination_mode
 
     state = %{
+      explicitly_unsorted?: sort_by == [] and extract_initial_sorts(socket.assigns) != [],
       filters: filters,
       current_page: current_page,
       sort_by: sort_by,
@@ -1186,7 +1187,7 @@ defmodule Cinder.LiveComponent do
 
       final_sort_by =
         cond do
-          decoded_state.sort_by != [] ->
+          decoded_state.sort_by != [] or raw_params["sort"] == "" ->
             decoded_state.sort_by
 
           Map.get(socket.assigns, :user_has_interacted, false) ->
@@ -1314,7 +1315,7 @@ defmodule Cinder.LiveComponent do
     |> assign(:on_selection_change, assigns[:on_selection_change])
     |> assign(:on_query_change, assigns[:on_query_change])
     |> assign(:id_field, assigns[:id_field] || :id)
-    |> assign(:sort_mode, assigns[:sort_mode] || :additive)
+    |> assign(:sort_mode, assigns[:sort_mode] || :shift_multi)
     # Bulk actions
     |> assign_new(:bulk_action_slots, fn -> [] end)
     # Defaults / show-all state
@@ -1482,7 +1483,11 @@ defmodule Cinder.LiveComponent do
 
     scope = Map.get(socket.assigns, :scope)
 
-    resource_var = resource
+    resource_var =
+      if is_struct(resource, Ash.Query) and sort_by == [] and
+           extract_initial_sorts(socket.assigns) != [],
+         do: Ash.Query.unset(resource, :sort),
+         else: resource
 
     # Use query_columns for filtering and searching (includes filter-only slots)
     query_columns = Map.get(socket.assigns, :query_columns, columns)

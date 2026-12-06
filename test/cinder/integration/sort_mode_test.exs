@@ -58,9 +58,9 @@ defmodule Cinder.Integration.SortModeTest do
     assert %{"sort" => "title"} = url |> URI.parse() |> Map.get(:query) |> URI.decode_query()
   end
 
-  test "sorting adds to the existing sort by default", %{conn: conn} do
-    %{"sort" => sort} = sorted_after_clicking_title_then_price(conn, nil)
-    assert sort |> String.split(",") |> Enum.sort() == ["price", "title"]
+  test "ordinary clicks replace by default and explicit additive mode appends", %{conn: conn} do
+    assert %{"sort" => "price"} = sorted_after_clicking_title_then_price(conn, nil)
+    assert %{"sort" => "title,price"} = sorted_after_clicking_title_then_price(conn, :additive)
   end
 
   test "sort_mode is a declared attribute, so calling the component directly doesn't warn" do

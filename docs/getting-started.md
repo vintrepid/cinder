@@ -66,6 +66,19 @@ itself, it prints the steps to do by hand.
 
 ## Your First Collection
 
+A shared table can declare its read action, ordered columns, filters and presentation
+in a named profile on the Ash resource. Generate the profile and a matching LiveView
+with `mix cinder.gen.collection`. See `mix help cinder.gen.collection` for arguments
+and options. The resource implements `Cinder.ResourceProfile.cinder_collection/1`.
+The template selects the profile and supplies custom cells where needed.
+
+```heex
+<Cinder.collection resource={MyApp.User} profile={:staff} actor={@current_user}
+  url_state={@url_state}>
+  <:col field="name" :let={user}><.link navigate={~p"/staff/#{user.id}"}>{user.name}</.link></:col>
+</Cinder.collection>
+```
+
 A collection reads an Ash resource and shows its records, in a table by default:
 
 ```heex

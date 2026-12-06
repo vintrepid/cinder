@@ -102,10 +102,10 @@ Cinder is a data collection component for Phoenix LiveView with Ash Framework in
 
 ### Sort Mode
 ```heex
-<!-- Additive (default): clicking B while sorted by A gives "A then B" -->
+<!-- Default: click sorts by that column alone; Shift-click appends a tie-breaker -->
 <Cinder.collection resource={MyApp.User} actor={@current_user}>
 
-<!-- Exclusive: clicking a column replaces existing sorts -->
+<!-- Accept a single sort from the URL -->
 <Cinder.collection resource={MyApp.User} actor={@current_user} sort_mode="exclusive">
 ```
 
