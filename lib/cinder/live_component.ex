@@ -15,6 +15,10 @@ defmodule Cinder.LiveComponent do
   The actual HTML rendering is delegated to a renderer module passed via
   the `renderer` assign. Each renderer implements a `render/1` function
   that receives the assigns and returns HEEx.
+    Set `:on_collection_load_error` in the `:cinder` application to a
+  `{module, function}` callback to report failed loads. It receives the default
+  message, resource and failure reason once per load. Return a public message
+  to use for that failure or `nil` for the collection's default message.
   """
 
   use Phoenix.LiveComponent
@@ -316,7 +320,11 @@ defmodule Cinder.LiveComponent do
         assigns.loading and not Map.get(assigns, :silent, false)
       )
 
-    # Delegate rendering to the renderer module
+    assigns =
+      if assigns[:error] && assigns[:load_error_message],
+        do: assign(assigns, :error_message, assigns.load_error_message),
+        else: assigns
+
     assigns.renderer.render(assigns)
   end
 
@@ -1027,31 +1035,39 @@ defmodule Cinder.LiveComponent do
     |> update_keyset_cursors(page)
   end
 
-  defp handle_result({:error, error}, socket) do
-    Logger.error("Cinder query failed.",
-      event: "cinder.query.load_failed",
-      resource: Cinder.Observability.stable_token(extract_resource(socket.assigns)),
-      error_kind: Cinder.Observability.error_kind(error),
-      outcome: "failure",
-      reason_code: "query_error"
+  defp handle_result({:error, reason}, socket) do
+    load_failure(
+      socket,
+      reason,
+      "Cinder query failed.",
+      "cinder.query.load_failed",
+      "query_error"
     )
-
-    handle_load_error(socket)
   end
 
   defp handle_result({:exit, reason}, socket) do
-    Logger.error("Cinder query process exited.",
-      event: "cinder.query.load_crashed",
-      resource: Cinder.Observability.stable_token(extract_resource(socket.assigns)),
-      error_kind: Cinder.Observability.error_kind(reason),
-      outcome: "failure",
-      reason_code: "query_exit"
+    load_failure(
+      socket,
+      reason,
+      "Cinder query process exited.",
+      "cinder.query.load_crashed",
+      "query_exit"
     )
-
-    handle_load_error(socket)
   end
 
-  defp handle_load_error(socket) do
+  defp load_failure(socket, reason, log, event, code) do
+    resource = extract_resource(socket.assigns)
+    message = load_error_message(socket.assigns[:error_message], resource, reason)
+
+    Logger.error(log,
+      event: event,
+      resource: Cinder.Observability.stable_token(resource),
+      error_kind: Cinder.Observability.error_kind(reason),
+      outcome: "failure",
+      reason_code: code,
+      handled: is_binary(message)
+    )
+
     if socket.assigns.silent do
       socket
       |> assign(:loading, false)
@@ -1061,11 +1077,26 @@ defmodule Cinder.LiveComponent do
       socket
       |> assign(:loading, false)
       |> assign(:error, true)
+      |> assign(:load_error_message, message)
       |> assign(:data, [])
       |> maybe_stream(:data, [], reset: true)
       |> assign(:filtered_count, 0)
       |> assign(:page, nil)
     end
+  end
+
+  # A host can report the failure once and supply copy reflecting its outcome.
+  defp load_error_message(default, resource, reason) do
+    with {module, function} <- Application.get_env(:cinder, :on_collection_load_error),
+         message when is_binary(message) <- apply(module, function, [default, resource, reason]) do
+      message
+    else
+      _ -> nil
+    end
+  rescue
+    _error -> nil
+  catch
+    _kind, _reason -> nil
   end
 
   defp select_filtered_ids(%{assigns: %{current_query: %Ash.Query{} = query}} = socket) do
