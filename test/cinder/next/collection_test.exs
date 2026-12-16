@@ -11,6 +11,8 @@ defmodule Cinder.Next.CollectionTest do
     only: [
       element: 2,
       element: 3,
+      has_element?: 2,
+      has_element?: 3,
       assert_patch: 3,
       live: 2,
       render: 1,
@@ -360,6 +362,46 @@ defmodule Cinder.Next.CollectionTest do
       |> titles(["Cold", "Dark"])
     end
 
+    test "the navigation is named in the user's language", %{conn: conn} do
+      Gettext.put_locale("de")
+
+      # The static render, as it runs in this process, whose locale that is
+      html = conn |> get(paged()) |> html_response(200)
+      assert html =~ ~s(<nav aria-label="Seitennavigation">)
+    end
+
+    test "on_query_change sends each read's query, without paging, and its count",
+         %{conn: conn} do
+      path =
+        Fixture.register(
+          fn assigns ->
+            ~H"""
+            <Cinder.Next.collection
+              id="albums"
+              query={Ash.Query.sort(Music.Album, :title)}
+              pagination={[size: 2]}
+              on_query_change={:albums_query}
+            >
+              <:field :let={album} name="title" filter>{album.title}</:field>
+            </Cinder.Next.collection>
+            """
+          end,
+          forward_to: self()
+        )
+
+      conn |> visit(path) |> fill_in("Title", with: "e")
+      read = &(&1 |> Ash.read!() |> Enum.map(fn album -> album.title end))
+
+      # The static render's mount sends one too, in this process, so by count
+      assert_receive {:albums_query, %{query: query, count: 5} = sent}
+      assert %{sent | query: nil} == %{query: nil, count: 5, component_id: "albums"}
+      assert read.(query) == ["Abbey", "Blue", "Cold", "Dark", "Echo"]
+
+      assert_receive {:albums_query, %{query: query, count: 3} = sent}
+      assert %{sent | query: nil} == %{query: nil, count: 3, component_id: "albums"}
+      assert read.(query) == ["Abbey", "Blue", "Echo"]
+    end
+
     # Enter sends the form again, unchanged
     test "filters that don't change stay on the page, and read nothing", %{conn: conn} do
       {:ok, view, _html} = live(conn, paged())
@@ -424,6 +466,26 @@ defmodule Cinder.Next.CollectionTest do
       |> titles(["Echo", "Dark"])
     end
 
+    # The user's state is the same, so only the new config says to read again
+    test "when the parent changes what's read, on the page the user is on, it's read again",
+         %{conn: conn} do
+      path =
+        Fixture.register(fn assigns ->
+          ~H"""
+          <Cinder.Next.collection id="albums" query={assigns[:query] || Ash.Query.new(Music.Album)}>
+            <:field :let={album} name="title">{album.title}</:field>
+          </Cinder.Next.collection>
+          """
+        end)
+
+      {:ok, view, _html} = live(conn, path)
+      Fixture.run(view, &assign(&1, :query, Ash.Query.filter(Music.Album, title == "Abbey")))
+
+      html = render(view)
+      assert html =~ "Abbey"
+      refute html =~ "Blue"
+    end
+
     test "no controls when everything fits on one page", %{conn: conn} do
       conn
       |> visit(paged(Ash.Query.sort(Music.Album, :title), size: 5))
@@ -446,6 +508,66 @@ defmodule Cinder.Next.CollectionTest do
       |> refute_has("#albums nav button")
       |> page_size("2")
       |> titles(["Abbey", "Blue"])
+    end
+
+    test "the app's default size and options, unless the collection gives a size",
+         %{conn: conn} do
+      Cinder.TestHelpers.put_app_env(:default_pagination, size: 2, size_options: [2, 3])
+
+      conn
+      |> visit(paged(Ash.Query.sort(Music.Album, :title), []))
+      |> titles(["Abbey", "Blue"])
+      |> page_size("3")
+      |> titles(["Abbey", "Blue", "Cold"])
+
+      conn
+      |> visit(paged(Ash.Query.sort(Music.Album, :title), size: 5))
+      |> titles(["Abbey", "Blue", "Cold", "Dark", "Echo"])
+      |> refute_has("#albums select")
+    end
+
+    test "with the app's default, a `pagination` that isn't a keyword list is still an error" do
+      Cinder.TestHelpers.put_app_env(:default_pagination, size: 2)
+
+      field = %{
+        __slot__: :field,
+        name: "title",
+        inner_block: fn _changed, album -> album.title end
+      }
+
+      assert_raise ArgumentError,
+                   ~s(<Cinder.Next.collection id="albums">: invalid value for :pagination option: ) <>
+                     "expected keyword list, got: false",
+                   fn ->
+                     render_component(&Cinder.Next.collection/1,
+                       id: "albums",
+                       resource: Music.Album,
+                       field: [field],
+                       pagination: false
+                     )
+                   end
+    end
+
+    test "0.18's default_page_size is an error saying what to write instead" do
+      Cinder.TestHelpers.put_app_env(:default_page_size, 50)
+
+      field = %{
+        __slot__: :field,
+        name: "title",
+        inner_block: fn _changed, album -> album.title end
+      }
+
+      assert_raise ArgumentError,
+                   ~s(<Cinder.Next.collection id="albums">: ) <>
+                     "`config :cinder, default_page_size:` is now `default_pagination:`, " <>
+                     "as `[size: 25, size_options: [10, 25, 50]]`",
+                   fn ->
+                     render_component(&Cinder.Next.collection/1,
+                       id: "albums",
+                       resource: Music.Album,
+                       field: [field]
+                     )
+                   end
     end
 
     test "choosing a page size shows the first page of that many", %{conn: conn} do
@@ -554,6 +676,23 @@ defmodule Cinder.Next.CollectionTest do
 
     defp page_html(conn, path), do: conn |> get(path) |> html_response(200)
 
+    # The view's next read waits once it reaches Ash, so what's shown meanwhile can't
+    # race its result. It sends `{:reading, pid}`; send the pid `:continue` to finish.
+    defp pause_read(view) do
+      test_pid = self()
+      allow(Ash, test_pid, view.pid)
+
+      expect(Ash, :read, fn query, opts ->
+        send(test_pid, {:reading, self()})
+
+        receive do
+          :continue -> call_original(Ash, :read, [query, opts])
+        after
+          5_000 -> raise "the test didn't let the read finish"
+        end
+      end)
+    end
+
     test "the page's HTML says it's loading, with no rows, and they arrive once it's connected",
          %{conn: conn} do
       path = loading()
@@ -625,19 +764,7 @@ defmodule Cinder.Next.CollectionTest do
     test "while a read is in flight, the rows shown stay, marked busy", %{conn: conn} do
       {:ok, view, _html} = live(conn, loading())
       render_async(view)
-
-      test_pid = self()
-      allow(Ash, test_pid, view.pid)
-
-      expect(Ash, :read, fn query, opts ->
-        send(test_pid, {:reading, self()})
-
-        receive do
-          :continue -> call_original(Ash, :read, [query, opts])
-        after
-          5_000 -> raise "the test didn't let the read finish"
-        end
-      end)
+      pause_read(view)
 
       view |> element("#albums th button", "Title") |> render_click()
       assert_receive {:reading, read}
@@ -659,19 +786,7 @@ defmodule Cinder.Next.CollectionTest do
          %{conn: conn} do
       {:ok, view, _html} = live(conn, synced(size: 1))
       render_async(view)
-
-      test_pid = self()
-      allow(Ash, test_pid, view.pid)
-
-      expect(Ash, :read, fn query, opts ->
-        send(test_pid, {:reading, self()})
-
-        receive do
-          :continue -> call_original(Ash, :read, [query, opts])
-        after
-          5_000 -> raise "the test didn't let the read finish"
-        end
-      end)
+      pause_read(view)
 
       view |> element("#albums nav button", "Next page") |> render_click()
       assert_receive {:reading, read}
@@ -687,24 +802,150 @@ defmodule Cinder.Next.CollectionTest do
       assert html =~ "Page 2 of 2"
     end
 
+    # How many match is the old search's until the new one's read lands, so offering
+    # "all N matching" meanwhile would select a different N
+    test "while a new search is read, all matching isn't offered, nor selectable",
+         %{conn: conn} do
+      more_albums()
+      {:ok, view, _html} = live(conn, all_matching())
+      render_async(view)
+      search = &render_change(with_target(view, "#albums"), "filter", %{"search" => &1})
+
+      search.("e")
+      render_async(view)
+      render_click(with_target(view, "#albums"), "select_page", %{})
+      assert render(view) =~ "Select all 3 matching"
+      assert_receive {:picked, %{selected_count: 2}}
+
+      pause_read(view)
+      search.("")
+      assert_receive {:reading, read}
+      refute render(view) =~ "matching"
+
+      select_all_matching(view)
+      assert has_element?(view, "#albums-bulk-count", "2 selected")
+      refute_receive {:picked, _payload}
+
+      send(read, :continue)
+      assert render_async(view) =~ "Select all 5 matching"
+      assert has_element?(view, "#albums-bulk-count", "2 selected")
+    end
+
+    # Whatever happens meanwhile: here a parent render that needs no read of its own
+    test "while a read runs, a parent render doesn't bring the offer back", %{conn: conn} do
+      more_albums()
+      {:ok, view, _html} = live(conn, all_matching())
+      render_async(view)
+      search = &render_change(with_target(view, "#albums"), "filter", %{"search" => &1})
+
+      search.("e")
+      render_async(view)
+      render_click(with_target(view, "#albums"), "select_page", %{})
+      assert_receive {:picked, %{selected_count: 2}}
+
+      pause_read(view)
+      search.("")
+      assert_receive {:reading, read}
+
+      Fixture.run(view, &assign(&1, :title_label, "Name"))
+      assert has_element?(view, "#albums th", "Name")
+      refute render(view) =~ "matching"
+
+      select_all_matching(view)
+      assert has_element?(view, "#albums-bulk-count", "2 selected")
+      refute_receive {:picked, _payload}
+
+      send(read, :continue)
+      assert render_async(view) =~ "Select all 5 matching"
+    end
+
+    # A new actor, tenant, source... may read different records, so the old ones
+    # aren't shown under it, as they are while a sort is read
+    test "while a read for a new actor runs, the old rows aren't shown", %{conn: conn} do
+      path =
+        Fixture.register(fn assigns ->
+          ~H"""
+          <Cinder.Next.collection
+            id="albums"
+            query={Ash.Query.sort(Music.Album, :title)}
+            actor={assigns[:actor]}
+          >
+            <:field :let={album} name="title">{album.title}</:field>
+          </Cinder.Next.collection>
+          """
+        end)
+
+      {:ok, view, _html} = live(conn, path)
+      assert render_async(view) =~ "Abbey"
+
+      pause_read(view)
+      Fixture.run(view, &assign(&1, :actor, %{id: "someone else"}))
+      assert_receive {:reading, read}
+      html = render(view)
+      refute html =~ "Abbey"
+      assert html =~ "Loading..."
+
+      send(read, :continue)
+      assert render_async(view) =~ "Abbey"
+    end
+
+    # The old records would reach slots written for the new source
+    test "while a read for a new source runs, its slots aren't given the old records",
+         %{conn: conn} do
+      path =
+        Fixture.register(fn assigns ->
+          assigns = assign(assigns, resource: assigns[:resource] || Music.Album)
+
+          ~H"""
+          <Cinder.Next.collection id="albums" resource={@resource}>
+            <:field :if={@resource == Music.Album} :let={album} name="title">
+              {album.title}
+            </:field>
+            <:field :if={@resource == Music.Artist} :let={artist} name="name">
+              {artist.name}
+            </:field>
+          </Cinder.Next.collection>
+          """
+        end)
+
+      {:ok, view, _html} = live(conn, path)
+      assert render_async(view) =~ "Abbey"
+
+      pause_read(view)
+      Fixture.run(view, &assign(&1, :resource, Music.Artist))
+      assert_receive {:reading, read}
+      refute render(view) =~ "Abbey"
+
+      send(read, :continue)
+      assert render_async(view) =~ "Next Artist"
+    end
+
+    # Switching reads nothing, so it neither starts a read nor stops the one running
+    test "switching layout while a read runs keeps it, and its records arrive in the new one",
+         %{conn: conn} do
+      {:ok, view, _html} = live(conn, switching())
+      render_async(view)
+
+      pause_read(view)
+      view |> element("#albums th button", "Title") |> render_click()
+      assert_receive {:reading, read}
+      view |> element("#albums-layout button", "Grid") |> render_click()
+      html = render(view)
+      assert html =~ ~s(aria-busy="true")
+      assert html =~ ~r/Abbey card.*Blue card/s
+
+      send(read, :continue)
+      html = render_async(view)
+      refute html =~ "aria-busy"
+      assert html =~ ~r/Blue card.*Abbey card/s
+    end
+
     # A read still running when it's no longer wanted is superseded, whatever replaces it
     test "a required argument cleared while its read runs shows nothing from that read",
          %{conn: conn} do
       {:ok, view, _html} = live(conn, by_genre(type: :text))
       render_async(view)
-
-      test_pid = self()
-      allow(Ash, test_pid, view.pid)
-
-      expect(Ash, :read, fn query, opts ->
-        send(test_pid, {:reading, self()})
-
-        receive do
-          :continue -> call_original(Ash, :read, [query, opts])
-        after
-          5_000 -> raise "the test didn't let the read finish"
-        end
-      end)
+      pause_read(view)
 
       filter = fn genre ->
         view
@@ -739,6 +980,32 @@ defmodule Cinder.Next.CollectionTest do
       allow(Ash, self(), view.pid)
       stub(Ash, :read, &call_original(Ash, :read, [&1, &2]))
       expect(Ash, :read, fn _query, _opts -> {:error, Ash.Error.to_error_class("Simulated")} end)
+    end
+
+    @tag :capture_log
+    test "send no query", %{conn: conn} do
+      path =
+        Fixture.register(
+          fn assigns ->
+            ~H"""
+            <Cinder.Next.collection
+              id="albums"
+              resource={Music.Album}
+              action={:failing}
+              on_query_change={:albums_query}
+            >
+              <:field :let={album} name="title">{album.title}</:field>
+            </Cinder.Next.collection>
+            """
+          end,
+          forward_to: self()
+        )
+
+      conn
+      |> visit(path)
+      |> assert_has("#albums [role=alert]", text: "An error occurred while loading data")
+
+      refute_received {:albums_query, _sent}
     end
 
     # The engine logs the failed read
@@ -1209,6 +1476,46 @@ defmodule Cinder.Next.CollectionTest do
       unwrap(session, fn view -> view |> element(selector) |> render_click() end)
     end
 
+    # `selectable` decides what can be picked; a pick it later excludes stays (as in
+    # 0.18), so its box stays enabled for unticking
+    test "a record picked before the parent's `selectable` excludes it stays, and can be unticked",
+         %{conn: conn} do
+      path =
+        Fixture.register(
+          fn assigns ->
+            ~H"""
+            <Cinder.Next.collection
+              id="albums"
+              query={Ash.Query.sort(Music.Album, :title)}
+              selectable={assigns[:selectable] || true}
+              on_selection_change={:picked}
+            >
+              <:field :let={album} name="title">{album.title}</:field>
+            </Cinder.Next.collection>
+            """
+          end,
+          forward_to: self()
+        )
+
+      abbey = "#albums-select-#{album_id("Abbey")}"
+
+      conn
+      |> visit(path)
+      |> click_box(abbey)
+      |> unwrap(fn view ->
+        Fixture.run(view, &assign(&1, :selectable, fn album -> album.title != "Abbey" end))
+        render(view)
+      end)
+      |> assert_has("#{abbey}[checked]")
+      |> refute_has("#{abbey}[disabled]")
+      |> click_box(abbey)
+      |> refute_has("#{abbey}[checked]")
+      |> assert_has("#{abbey}[disabled]")
+
+      assert_receive {:picked, %{selected_count: 1}}
+      assert_receive {:picked, %{selected_count: 0}}
+    end
+
     # The parent hears of changes only when the test does: without a `handle_info`
     # clause for the message, the fixture crashes, as a real parent would
     defp selectable(selectable, opts \\ []) do
@@ -1348,6 +1655,296 @@ defmodule Cinder.Next.CollectionTest do
       }
 
       assert_receive {:picked, ^expected}
+    end
+  end
+
+  describe "grid and list layouts" do
+    test "row actions share each table row's last cell, under one heading, and items have none",
+         %{conn: conn} do
+      path =
+        Fixture.register(fn assigns ->
+          ~H"""
+          <Cinder.Next.collection
+            id="albums"
+            query={Ash.Query.sort(Music.Album, :title)}
+            layout={[:table, :grid]}
+          >
+            <:field :let={album} name="title">{album.title}</:field>
+            <:item :let={album}>{album.title}</:item>
+            <:row_action :let={album}><a href={"/albums/#{album.id}"}>Show {album.title}</a></:row_action>
+            <:row_action :let={album}><button type="button">Edit {album.title}</button></:row_action>
+          </Cinder.Next.collection>
+          """
+        end)
+
+      conn
+      |> visit(path)
+      |> assert_has("#albums thead th", count: 2)
+      |> assert_has("#albums thead th:last-child", text: "Actions", exact: true)
+      |> assert_has("#albums tbody tr:first-child td", count: 2)
+      |> assert_has("#albums tbody tr:first-child td:last-child a", text: "Show Abbey")
+      |> assert_has("#albums tbody tr:first-child td:last-child button", text: "Edit Abbey")
+      |> assert_has("#albums tbody tr:last-child td:last-child a", text: "Show Blue")
+      |> click_button("#albums-layout button", "Grid")
+      |> assert_has("#albums li", text: "Abbey")
+      |> refute_has("#albums li a")
+      |> refute_has("#albums li button")
+    end
+
+    defp with_layout(layout, opts \\ []) do
+      Fixture.register(
+        fn assigns ->
+          assigns = assign(assigns, :layout, layout)
+
+          ~H"""
+          <Cinder.Next.collection
+            id="albums"
+            query={Ash.Query.sort(Music.Album, :title)}
+            layout={@layout}
+            selectable
+            on_selection_change={:picked}
+          >
+            <:field name="title" filter />
+            <:field name="artist.name" />
+            <:item :let={album}>{album.title} by {album.artist.name}</:item>
+          </Cinder.Next.collection>
+          """
+        end,
+        Keyword.put_new(opts, :forward_to, self())
+      )
+    end
+
+    test "a grid shows each record's <:item>, with no table", %{conn: conn} do
+      conn
+      |> visit(with_layout(:grid))
+      |> refute_has("#albums table")
+      |> assert_has("#albums ul li", count: 2)
+      |> assert_has("#albums li", text: "Abbey by Next Artist")
+      |> assert_has("#albums li", text: "Blue by Next Artist")
+    end
+
+    test "each item's box selects it, and the labelled box above selects the page",
+         %{conn: conn} do
+      blue = album_id("Blue")
+
+      session =
+        conn
+        |> visit(with_layout(:grid))
+        |> assert_has("#albums li input[type=checkbox][aria-label='Select item']", count: 2)
+        |> click_box("#albums-select-#{blue}")
+        |> assert_has("#albums-select-#{blue}[checked]")
+
+      picked = %{
+        selected_ids: MapSet.new([blue]),
+        selected_count: 1,
+        all_matching?: false,
+        excluded_ids: MapSet.new(),
+        component_id: "albums"
+      }
+
+      assert_receive {:picked, ^picked}
+
+      session
+      |> check("Select all on this page")
+      |> assert_has("#albums li input[checked]", count: 2)
+
+      page = %{picked | selected_ids: MapSet.new([blue, album_id("Abbey")]), selected_count: 2}
+      assert_receive {:picked, ^page}
+    end
+
+    defp sorted_grid(query) do
+      Fixture.register(fn assigns ->
+        assigns = assign(assigns, :query, query)
+
+        ~H"""
+        <Cinder.Next.collection id="albums" query={@query} layout={:grid}>
+          <:field name="title" sort />
+          <:field name="genre" />
+          <:item :let={album}>{album.title}</:item>
+        </Cinder.Next.collection>
+        """
+      end)
+    end
+
+    test "sorts by a choice from its sortable fields, with nothing chosen until it's sorted",
+         %{conn: conn} do
+      conn
+      |> visit(sorted_grid(Ash.Query.new(Music.Album)))
+      |> assert_has("#albums-sort option", count: 3)
+      |> assert_has("#albums-sort option[selected][disabled]", text: "")
+      |> select("Sort by", option: "Title, descending")
+      |> assert_has("#albums li:first-child", text: "Blue")
+      |> assert_has("#albums-sort option[selected]", text: "Title, descending")
+      |> refute_has("#albums-sort option[disabled]")
+      |> select("Sort by", option: "Title, ascending")
+      |> assert_has("#albums li:first-child", text: "Abbey")
+    end
+
+    test "shows the sort it starts with as chosen", %{conn: conn} do
+      conn
+      |> visit(sorted_grid(Ash.Query.sort(Music.Album, title: :desc)))
+      |> assert_has("#albums li:first-child", text: "Blue")
+      |> assert_has("#albums-sort option[selected]", text: "Title, descending")
+    end
+
+    # The parent can change the layouts with `assign(socket, :layouts, ...)`
+    defp switching(opts \\ []) do
+      Fixture.register(fn assigns ->
+        assigns =
+          assign(assigns, synced?: opts[:synced?], layouts: assigns[:layouts] || [:table, :grid])
+
+        ~H"""
+        <Cinder.Next.collection
+          id="albums"
+          query={Ash.Query.sort(Music.Album, :title)}
+          layout={@layouts}
+          url_state={if(@synced?, do: @url_state)}
+        >
+          <:field :let={album} name="title" sort>{album.title}</:field>
+          <:item :let={album}>{album.title} card</:item>
+        </Cinder.Next.collection>
+        """
+      end)
+    end
+
+    test "switches between its layouts, in their order, without reading again", %{conn: conn} do
+      {:ok, view, _html} = live(conn, switching())
+      assert has_element?(view, "#albums table")
+      assert view |> element("#albums-layout") |> render() =~ ~r/Table.*Grid/s
+      assert has_element?(view, ~s(#albums-layout button[aria-pressed="true"]), "Table")
+      reject(Ash, :read, 2)
+
+      view |> element("#albums-layout button", "Grid") |> render_click()
+      assert has_element?(view, "#albums li", "Abbey card")
+      refute has_element?(view, "#albums table")
+      assert has_element?(view, ~s(#albums-layout button[aria-pressed="true"]), "Grid")
+
+      view |> element("#albums-layout button", "Table") |> render_click()
+      assert has_element?(view, "#albums td", "Abbey")
+    end
+
+    test "synced, the layout goes in the URL until it's back to the first", %{conn: conn} do
+      path = switching(synced?: true)
+
+      conn
+      |> visit(path <> "?layout=grid")
+      |> assert_has("#albums li", text: "Abbey card")
+
+      conn
+      |> visit(path)
+      |> tap(fn _session -> reject(Ash, :read, 2) end)
+      |> click_button("#albums-layout button", "Grid")
+      |> assert_path(path, query_params: %{layout: "grid"}, timeout: 500)
+      |> assert_has("#albums li", text: "Abbey card")
+      |> click_button("#albums-layout button", "Table")
+      |> assert_path(path, query_params: %{}, timeout: 500)
+      |> assert_has("#albums td", text: "Abbey")
+    end
+
+    test "each row and item carries its record's primary key", %{conn: conn} do
+      [abbey, blue] = Music.Album |> Ash.Query.sort(:title) |> Ash.read!()
+      {:ok, view, _html} = live(conn, switching())
+      assert has_element?(view, ~s(#albums tr[data-item-id="#{abbey.id}"]), "Abbey")
+      assert has_element?(view, ~s(#albums tr[data-item-id="#{blue.id}"]), "Blue")
+
+      view |> element("#albums-layout button", "Grid") |> render_click()
+      assert has_element?(view, ~s(#albums li[data-item-id="#{abbey.id}"]), "Abbey card")
+      assert has_element?(view, ~s(#albums li[data-item-id="#{blue.id}"]), "Blue card")
+    end
+
+    test "item_class gives each row and item a class from its record", %{conn: conn} do
+      path =
+        Fixture.register(fn assigns ->
+          ~H"""
+          <Cinder.Next.collection
+            id="albums"
+            resource={Music.Album}
+            layout={[:table, :grid]}
+            item_class={&["album", &1.genre == :jazz && "jazz"]}
+          >
+            <:field :let={album} name="title">{album.title}</:field>
+            <:item :let={album}>{album.title} card</:item>
+          </Cinder.Next.collection>
+          """
+        end)
+
+      {:ok, view, _html} = live(conn, path)
+      assert has_element?(view, ~s(#albums tr[class="album jazz"]), "Blue")
+      assert has_element?(view, ~s(#albums tr[class="album"]), "Abbey")
+
+      view |> element("#albums-layout button", "Grid") |> render_click()
+      assert has_element?(view, ~s(#albums li[class="album jazz"]), "Blue card")
+      assert has_element?(view, ~s(#albums li[class="album"]), "Abbey card")
+    end
+
+    # As HEEx's `class` does, `false` and `nil` are no class
+    test "an item_class that's false or nil gives no class", %{conn: conn} do
+      path =
+        Fixture.register(fn assigns ->
+          assigns = assign(assigns, :highlight, assigns[:highlight] || false)
+
+          ~H"""
+          <Cinder.Next.collection
+            id="albums"
+            resource={Music.Album}
+            item_class={@highlight && "highlight"}
+          >
+            <:field :let={album} name="title">{album.title}</:field>
+          </Cinder.Next.collection>
+          """
+        end)
+
+      {:ok, view, _html} = live(conn, path)
+      assert has_element?(view, ~s(#albums tr[class=""]), "Blue")
+
+      Fixture.run(view, &assign(&1, :highlight, true))
+      assert has_element?(view, ~s(#albums tr[class="highlight"]), "Blue")
+
+      Fixture.run(view, &assign(&1, :highlight, nil))
+      assert has_element?(view, ~s(#albums tr[class=""]), "Blue")
+    end
+
+    # Its rows are keyed by their place, which mustn't show as an id. The resource
+    # stores nothing, so the read is stubbed.
+    test "a record without a primary key of one attribute carries no id", %{conn: conn} do
+      codes = [
+        %TestCompositeKey{position: 1, code: "A1"},
+        %TestCompositeKey{position: 2, code: "B2"}
+      ]
+
+      page = %Ash.Page.Offset{results: codes, limit: 25, offset: 0, more?: false}
+      stub(Ash, :read, fn _query, _opts -> {:ok, page} end)
+
+      path =
+        Fixture.register(fn assigns ->
+          ~H"""
+          <Cinder.Next.collection id="codes" resource={TestCompositeKey} layout={[:table, :grid]}>
+            <:field :let={code} name="code">{code.code}</:field>
+            <:item :let={code}>{code.code} card</:item>
+          </Cinder.Next.collection>
+          """
+        end)
+
+      {:ok, view, _html} = live(conn, path)
+      assert has_element?(view, "#codes tr", "A1")
+      assert has_element?(view, "#codes tr", "B2")
+      refute has_element?(view, "#codes [data-item-id]")
+
+      view |> element("#codes-layout button", "Grid") |> render_click()
+      assert has_element?(view, "#codes li", "A1 card")
+      assert has_element?(view, "#codes li", "B2 card")
+      refute has_element?(view, "#codes [data-item-id]")
+    end
+
+    # The rule is `State.carry_over/4`'s; this checks a rebuild that reads the same
+    # records still shows the carried-over layout
+    test "a new first layout from the parent is shown, if the user hadn't switched",
+         %{conn: conn} do
+      {:ok, view, _html} = live(conn, switching())
+      reject(Ash, :read, 2)
+
+      Fixture.run(view, &assign(&1, :layouts, [:grid, :table]))
+      assert has_element?(view, "#albums li", "Abbey card")
     end
   end
 
@@ -1494,6 +2091,8 @@ defmodule Cinder.Next.CollectionTest do
       |> assert_has("#albums-bulk-count", text: "1 selected")
     end
 
+    # Its error is an unknown one, which is logged
+    @tag :capture_log
     test "an action that partly fails tells the parent, with the errors", %{conn: conn} do
       error = Ash.Error.Unknown.UnknownError.exception(error: "one record failed")
       partial = %Ash.BulkResult{status: :partial_success, errors: [error], error_count: 1}
@@ -1674,8 +2273,8 @@ defmodule Cinder.Next.CollectionTest do
 
     # The rule is `BulkActionState.carry_over/2`'s; this checks the rebuild hands it the
     # new bulk actions
-    test "a confirm waiting when the parent changes its action asks the new question, and goes with the action",
-         %{conn: conn} do
+    # A Delete waiting for its confirm, and a function the parent changes it with
+    defp waiting_delete(conn) do
       path =
         Fixture.register(fn assigns ->
           ~H"""
@@ -1686,7 +2285,7 @@ defmodule Cinder.Next.CollectionTest do
               :if={assigns[:delete] != :removed}
               action={:destroy}
               label="Delete"
-              confirm={assigns[:delete] || "Delete {count} albums?"}
+              confirm={Map.get(assigns, :delete, "Delete {count} albums?")}
             />
           </Cinder.Next.collection>
           """
@@ -1705,12 +2304,39 @@ defmodule Cinder.Next.CollectionTest do
         end)
       end
 
+      {session, parent}
+    end
+
+    test "a confirm waiting when the parent changes its action asks the new question, and goes with the action",
+         %{conn: conn} do
+      {_session, parent} = waiting_delete(conn)
+
       parent.(&assign(&1, :delete, "Really delete {count}?"))
       |> assert_has("#albums-bulk-confirm p", text: "Really delete 1?")
 
       parent.(&assign(&1, :delete, :removed))
       |> refute_has("#albums-bulk-confirm")
       |> refute_has("#albums-bulk button[disabled]", text: "Remaster")
+    end
+
+    # Removing the question mustn't answer it: the action needs a fresh click
+    test "a confirm waiting when the parent drops its question goes, without running",
+         %{conn: conn} do
+      {session, parent} = waiting_delete(conn)
+
+      parent.(&assign(&1, :delete, nil))
+      |> refute_has("#albums-bulk-confirm")
+      |> refute_has("#albums-bulk button[disabled]", text: "Delete")
+
+      Process.sleep(Application.fetch_env!(:cinder, :bulk_action_confirm_delay))
+
+      session
+      |> unwrap(fn view ->
+        render_click(with_target(view, "#albums"), "confirm_bulk_action", %{"name" => "destroy"})
+      end)
+      |> assert_has("#albums tbody tr", text: "Abbey")
+
+      assert Enum.count(Ash.read!(Music.Album)) == 2
     end
 
     test "the app's confirm component is used everywhere, unless a collection gives its own",
@@ -1805,8 +2431,11 @@ defmodule Cinder.Next.CollectionTest do
             on_selection_change={:picked}
             on_bulk_action_result={:done}
           >
-            <:field :let={album} name="title" sort search>{album.title}</:field>
+            <:field :let={album} name="title" label={assigns[:title_label]} sort search>
+              {album.title}
+            </:field>
             <:field name="genre" filter column={false} />
+            <:field :if={assigns[:artist_search]} name="artist.name" search column={false} />
             <:bulk_action action={:destroy} label="Delete" confirm="Delete {count} albums?" />
             <:bulk_action name="remove" action={:destroy} />
           </Cinder.Next.collection>
@@ -1849,6 +2478,29 @@ defmodule Cinder.Next.CollectionTest do
                       }}
 
       assert none == MapSet.new()
+    end
+
+    # The same search text matches more once another field is searched, so "all
+    # matching" no longer means what the user chose
+    test "ends when the parent changes which fields a search applied looks in, not their labels",
+         %{conn: conn} do
+      more_albums()
+      {:ok, view, _html} = live(conn, all_matching())
+
+      render_change(with_target(view, "#albums"), "filter", %{"search" => "e"})
+      render_click(with_target(view, "#albums"), "select_page", %{})
+      assert_receive {:picked, %{selected_count: 2}}
+      select_all_matching(view)
+      assert has_element?(view, "#albums-bulk-count", "All 3 selected")
+      assert_receive {:picked, %{all_matching?: true}}
+
+      Fixture.run(view, &assign(&1, :title_label, "Name"))
+      assert has_element?(view, "#albums-bulk-count", "All 3 selected")
+      refute_receive {:picked, _payload}
+
+      Fixture.run(view, &assign(&1, :artist_search, true))
+      refute render(view) =~ "All 3 selected"
+      assert_receive {:picked, %{all_matching?: false, selected_count: 0}}
     end
 
     # The confirm and the result count what's selected, and the action leaves out the

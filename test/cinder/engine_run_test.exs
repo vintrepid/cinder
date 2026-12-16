@@ -43,6 +43,45 @@ defmodule Cinder.EngineRunTest do
     assert %Page{page: 1, page_size: 25, more?: false, previous?: false} = page
   end
 
+  test "the page has the query it read, which without paging reads every matching record, in order" do
+    page = run(%{search: "l", sort: [{"title", :desc}], page_size: 1})
+    assert titles(page) == ["Cold"]
+    assert page.query |> Ash.read!() |> Enum.map(& &1.title) == ["Cold", "Blue"]
+  end
+
+  # As `Cinder.Next.collection/1`'s docs show for an export
+  test "with an action that must page, the page's query only reads every match streamed" do
+    page = run(%{search: "l", sort: [{"title", :desc}], page_size: 1}, action: :paging_required)
+    assert_raise Ash.Error.Invalid, fn -> Ash.read!(page.query) end
+
+    # A batch a record, so it takes more than one page to read them all
+    streamed =
+      page.query
+      |> Ash.stream!(allow_stream_with: :full_read, batch_size: 1)
+      |> Enum.to_list()
+
+    assert Enum.map(streamed, & &1.title) == ["Cold", "Blue"]
+  end
+
+  test "a field's tiebreakers order what its sort leaves tied, in its direction" do
+    generate(album(title: "Dawn", price: Decimal.new("12.00")))
+    fields = fields(%{"price" => %{sortable?: true, then: ["title"]}})
+
+    assert titles(run(%{sort: [{"price", :asc}]}, [], fields)) == [
+             "Abbey",
+             "Blue",
+             "Dawn",
+             "Cold"
+           ]
+
+    assert titles(run(%{sort: [{"price", :desc}]}, [], fields)) == [
+             "Cold",
+             "Dawn",
+             "Blue",
+             "Abbey"
+           ]
+  end
+
   test "an empty sort leaves the source query's own sort alone" do
     source = Ash.Query.sort(Music.Album, price: :desc)
     {:ok, page} = Engine.run(source, fields(), %Query{}, [])
@@ -229,7 +268,7 @@ defmodule Cinder.EngineRunTest do
 
   describe "authorisation and read options" do
     defp viewers(opts) do
-      {:ok, field} = Engine.field(Music.Album, %Field{name: "viewer", column?: true})
+      {:ok, field} = Engine.field(Music.Album, %Field{name: "viewer", load?: true})
       {:ok, page} = Engine.run(Music.Album, [field], %Query{}, opts)
       page.records |> Enum.map(& &1.viewer) |> Enum.uniq()
     end
@@ -263,7 +302,7 @@ defmodule Cinder.EngineRunTest do
       fields(%{
         "title" => %{searchable?: true},
         "artist.name" => %{searchable?: true},
-        "price" => %{column?: true}
+        "price" => %{load?: true}
       })
 
     assert titles(run(%{search: "Blue"}, [search_fn: search_fn], fields)) == ["Blue"]
@@ -273,8 +312,8 @@ defmodule Cinder.EngineRunTest do
   test "loads what the columns need, and only the columns" do
     fields =
       fields(%{
-        "title" => %{column?: true},
-        "title_lower" => %{column?: true},
+        "title" => %{load?: true},
+        "title_lower" => %{load?: true},
         "artist.name" => %{filter: %{}}
       })
 
@@ -284,14 +323,14 @@ defmodule Cinder.EngineRunTest do
   end
 
   test "a column's loads go with the query_opts ones" do
-    fields = fields(%{"title_lower" => %{column?: true}})
+    fields = fields(%{"title_lower" => %{load?: true}})
     [album | _] = run(%{}, [query_opts: [load: [:artist]]], fields).records
     assert album.title_lower == String.downcase(album.title)
     assert album.artist.name == "Run Artist"
   end
 
   test "a column's loads go with the source query's own, merging on a relationship" do
-    fields = fields(%{"artist.album_count" => %{column?: true}})
+    fields = fields(%{"artist.album_count" => %{load?: true}})
     source = Ash.Query.load(Music.Album, :title_lower)
 
     {:ok, page} =
@@ -304,7 +343,7 @@ defmodule Cinder.EngineRunTest do
   end
 
   test "a relationship loaded with a query keeps it, from query_opts or the source query" do
-    fields = fields(%{"artist.album_count" => %{column?: true}})
+    fields = fields(%{"artist.album_count" => %{load?: true}})
     artist = Ash.Query.load(Music.Artist, :name_lower)
 
     for {source, opts} <- [
@@ -422,11 +461,73 @@ defmodule Cinder.EngineRunTest do
                        [bulk_options: [return_errors?: false], actor: %{name: "Actor"}]}
     end
 
-    test "a failed action is an error" do
-      assert bulk(fn _query, _opts -> raise "Nope" end, {:ids, ids(["Blue"])}) == {:error, "Nope"}
+    # As a failed read is: a raise is a bug, so it's logged, and an error returned is
+    # expected, for the app to handle
+    test "a failed action is an error, logged only when it raises" do
+      log =
+        capture_log(fn ->
+          assert bulk(fn _query, _opts -> raise "Raised by the action" end, {:ids, ids(["Blue"])}) ==
+                   {:error, "Raised by the action"}
+        end)
 
-      assert bulk(fn _query, _opts -> {:error, :nope} end, {:ids, ids(["Blue"])}) ==
-               {:error, :nope}
+      assert log =~
+               "Cinder couldn't run a bulk action on Music.Album: " <>
+                 "** (RuntimeError) Raised by the action\n"
+
+      assert log =~ "engine_run_test.exs"
+
+      log =
+        capture_log(fn ->
+          assert bulk(
+                   fn _query, _opts -> {:error, :returned_by_the_action} end,
+                   {:ids, ids(["Blue"])}
+                 ) ==
+                   {:error, :returned_by_the_action}
+        end)
+
+      refute log =~ "Cinder couldn't run a bulk action"
+    end
+
+    test "of Ash's errors, only those that look like bugs are logged" do
+      invalid =
+        Ash.Error.Changes.InvalidAttribute.exception(field: :title, message: "invalid title here")
+
+      forbidden = Ash.Error.Forbidden.DomainRequiresActor.exception(domain: Music)
+      unknown = Ash.Error.Unknown.UnknownError.exception(error: "unknown error here")
+      framework = Ash.Error.Framework.AssumptionFailed.exception(message: "framework error here")
+      errors = [invalid, forbidden, unknown, framework]
+
+      stub(Ash, :bulk_update, fn _query, _action, _input, _opts ->
+        %Ash.BulkResult{status: :error, errors: errors, error_count: length(errors)}
+      end)
+
+      log =
+        capture_log(fn ->
+          assert bulk(:remaster, {:ids, ids(["Blue"])}) == {:error, errors}
+        end)
+
+      assert log =~
+               "Cinder couldn't run a bulk action on Music.Album: ** (Ash.Error.Unknown.UnknownError) unknown error here"
+
+      assert log =~
+               "Cinder couldn't run a bulk action on Music.Album: " <>
+                 "** (Ash.Error.Framework.AssumptionFailed) Assumption failed: framework error here"
+
+      refute log =~ "invalid title here"
+      refute log =~ "DomainRequiresActor"
+    end
+
+    test "a partial success logs a repeated bug once and returns every error" do
+      errors = for _ <- 1..3, do: Ash.Error.Unknown.UnknownError.exception(error: "repeated bug")
+      result = %Ash.BulkResult{status: :partial_success, errors: errors, error_count: 3}
+      stub(Ash, :bulk_update, fn _query, _action, _input, _opts -> result end)
+
+      log =
+        capture_log(fn ->
+          assert bulk(:remaster, {:ids, ids(["Blue"])}) == {:partial_success, result}
+        end)
+
+      assert length(Regex.scan(~r/repeated bug/, log)) == 1
     end
   end
 end

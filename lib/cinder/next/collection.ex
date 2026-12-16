@@ -5,7 +5,7 @@
 defmodule Cinder.Next.Collection do
   @moduledoc false
   # The LiveComponent behind `Cinder.Next.collection/1`: its config, what the user
-  # has done (a `Cinder.Engine.Query`, for now), and the page of records it shows.
+  # has chosen (`Cinder.Next.State`) and selected, and the page of records it shows.
 
   use Phoenix.LiveComponent
   use Cinder.Messages
@@ -44,7 +44,8 @@ defmodule Cinder.Next.Collection do
         assigns.options,
         assigns.fields,
         assigns.arguments,
-        assigns.bulk_actions
+        assigns.bulk_actions,
+        assigns.item_slot != []
       )
 
     columns = Enum.reject(assigns.fields, &(&1[:column] == false))
@@ -57,6 +58,8 @@ defmodule Cinder.Next.Collection do
       assign(socket,
         id: assigns.id,
         columns: columns,
+        item_slot: assigns.item_slot,
+        row_action_slot: assigns.row_action_slot,
         empty_slot: assigns.empty_slot,
         loading_slot: assigns.loading_slot,
         error_slot: assigns.error_slot,
@@ -83,61 +86,97 @@ defmodule Cinder.Next.Collection do
     old = socket.assigns
 
     config =
-      Config.build(assigns.options, assigns.fields, assigns.arguments, assigns.bulk_actions)
+      Config.build(
+        assigns.options,
+        assigns.fields,
+        assigns.arguments,
+        assigns.bulk_actions,
+        assigns.item_slot != []
+      )
 
-    query = query(old, config, new_url_params)
+    state = state(old, config, new_url_params)
 
     socket =
       socket
       |> assign(
         declarations: declarations,
         config: config,
+        page: page(old, config),
         bulk_action: BulkActionState.carry_over(old.bulk_action, config.bulk_actions)
       )
       |> change_selection(selection(old, config))
 
+    same_query? = old[:state] != nil and old.state.query == state.query
+
+    # A rebuild that moves the state (back to the first page, say) moves the URL too
+    socket =
+      if new_url_params == nil and state != old[:state] do
+        move(socket, state)
+      else
+        change_state(socket, state)
+      end
+
+    # `change_state/2` reads a new query. The same one is read again only if what
+    # reads it changed; otherwise the page shown is kept, under the new config.
     cond do
-      !read_again?(old, config, query) -> after_read(socket)
-      # A rebuild that moves the query (back to the first page, say) moves the URL too
-      new_url_params == nil and query != old[:query] -> move(socket, query)
-      true -> change_query(socket, query)
+      !read_again?(old, config, state.query) -> after_read(socket)
+      same_query? -> read(socket)
+      true -> socket
     end
   end
 
   # Only the URL changed (back, forward, or a link). A change to the app's own
   # params changes nothing here.
   defp follow_url(socket, url_params) do
-    %{config: config, query: old} = socket.assigns
-    query = State.from_url(url_params, config)
-    if query == old, do: socket, else: change_query(socket, query)
+    %{config: config, state: old} = socket.assigns
+    state = State.from_url(url_params, config)
+    if state == old, do: socket, else: change_state(socket, state)
   end
 
   # A rebuild after mount (see `State.carry_over/4`)
-  defp query(%{config: old, query: query}, config, nil) do
-    State.carry_over(query, old, config, Config.same_records?(old, config))
+  defp state(%{config: old, state: state}, config, nil) do
+    State.carry_over(state, old, config, Config.same_records?(old, config))
   end
 
   # On mount, or when the URL changes with the declarations: what the URL says
-  defp query(_assigns, config, url_params) when url_params != nil do
+  defp state(_assigns, config, url_params) when url_params != nil do
     State.from_url(url_params, config)
   end
 
-  # The first build, on mount, before there's a config or query
-  defp query(_assigns, config, nil), do: State.start(config)
+  # The first build, on mount, before there's a config or state
+  defp state(_assigns, config, nil), do: State.start(config)
 
   # A rebuild after mount (see `RowSelection.carry_over/4`). A new collection has
   # nothing selected.
-  defp selection(%{config: old, selection: selection}, config) do
+  defp selection(%{config: old, selection: selection, state: state}, config) do
     same_records? = Config.same_records?(old, config)
-    RowSelection.carry_over(selection, config.selectable, config.primary_key, same_records?)
+
+    selection =
+      RowSelection.carry_over(selection, config.selectable, config.primary_key, same_records?)
+
+    # The same search or filter values can match differently under new fields
+    if State.filtered?(state.query) and !Config.same_matching?(old, config) do
+      RowSelection.new_matching(selection)
+    else
+      selection
+    end
   end
 
   defp selection(_assigns, config), do: RowSelection.new(config.selectable, config.primary_key)
 
+  # Records read for another source, actor, tenant... aren't shown under the new one
+  # while its read runs (they could be another tenant's, or not fit its slots), as
+  # the old rows are while a sort is read
+  defp page(%{config: old, page: page}, config) do
+    if Config.same_records?(old, config), do: page, else: %Engine.Page{}
+  end
+
+  defp page(%{page: page}, _config), do: page
+
   # A function declared inline (a bulk action's, or `selectable`) closes over the
   # parent's assigns, so it's new whenever they change. The new one is kept, but
   # unless it changes what the read is given, the records are the same.
-  defp read_again?(%{config: old_config, query: old_query}, config, query) do
+  defp read_again?(%{config: old_config, state: %{query: old_query}}, config, query) do
     read_inputs(old_config, old_query) != read_inputs(config, query)
   end
 
@@ -147,7 +186,7 @@ defmodule Cinder.Next.Collection do
 
   @impl true
   def handle_event("sort", %{"field" => field} = params, socket) do
-    %{config: config, query: query} = socket.assigns
+    %{config: config, state: %{query: query} = state} = socket.assigns
 
     # A field that isn't a sortable column (from a tampered event) is ignored
     case Enum.find(config.columns, &(&1.field == field and &1.sort != nil)) do
@@ -156,7 +195,7 @@ defmodule Cinder.Next.Collection do
 
       column ->
         sort = State.toggle_sort(query.sort, field, column.sort.cycle, config.sort.mode, params)
-        {:noreply, request(socket, State.first_page(%{query | sort: sort}))}
+        {:noreply, request(socket, %{state | query: State.first_page(%{query | sort: sort})})}
     end
   end
 
@@ -164,7 +203,7 @@ defmodule Cinder.Next.Collection do
   # that aren't filtered or arguments that aren't declared (from a tampered event) is
   # left out, and a search without a box searches nothing.
   def handle_event("filter", params, socket) do
-    %{config: config, query: query} = socket.assigns
+    %{config: config, state: %{query: query} = state} = socket.assigns
     inputs = params["filters"] || %{}
 
     filtered = %{
@@ -178,16 +217,18 @@ defmodule Cinder.Next.Collection do
     if filtered == query do
       {:noreply, socket}
     else
-      {:noreply, request(socket, State.first_page(filtered))}
+      {:noreply, request(socket, %{state | query: State.first_page(filtered)})}
     end
   end
 
   # An offset page comes from the client, so one that isn't a positive number is
   # ignored. Each mode's events are ignored in the other (from tampering).
   def handle_event("page", %{"page" => page}, socket) do
-    with %{mode: :offset} <- socket.assigns.config.pagination,
+    %{config: config, state: state} = socket.assigns
+
+    with %{mode: :offset} <- config.pagination,
          {page, ""} when page > 0 <- Integer.parse(page) do
-      {:noreply, request(socket, %{socket.assigns.query | page: page})}
+      {:noreply, request(socket, put_in(state.query.page, page))}
     else
       _not_a_page -> {:noreply, socket}
     end
@@ -195,19 +236,41 @@ defmodule Cinder.Next.Collection do
 
   # Which sizes can be chosen, and what one does to the page, are `State`'s
   def handle_event("page_size", %{"page_size" => size}, socket) do
-    case State.change_page_size(socket.assigns.query, size, socket.assigns.config) do
-      {:ok, query} -> {:noreply, request(socket, query)}
+    %{config: config, state: state} = socket.assigns
+
+    case State.change_page_size(state.query, size, config) do
+      {:ok, query} -> {:noreply, request(socket, %{state | query: query})}
+      :ignore -> {:noreply, socket}
+    end
+  end
+
+  # Which layouts can be switched to are `State`'s. A switch reads nothing.
+  def handle_event("layout", %{"layout" => layout}, socket) do
+    %{config: config, state: state} = socket.assigns
+
+    case State.switch_layout(state, layout, config) do
+      {:ok, state} -> {:noreply, request(socket, state)}
+      :ignore -> {:noreply, socket}
+    end
+  end
+
+  # Which sorts can be chosen without headings, and what one does, are `State`'s
+  def handle_event("choose_sort", %{"sort" => value}, socket) do
+    %{config: config, state: state} = socket.assigns
+
+    case State.choose_sort(state.query, value, config) do
+      {:ok, query} -> {:noreply, request(socket, %{state | query: query})}
       :ignore -> {:noreply, socket}
     end
   end
 
   # Keyset pages go from the cursors of the page shown, kept on the server
   def handle_event(direction, _params, socket) when direction in ["next_page", "previous_page"] do
-    %{config: config, page: page, query: query} = socket.assigns
+    %{config: config, page: page, state: state} = socket.assigns
 
     with %{mode: :keyset} <- config.pagination,
          {_direction, _cursor} = cursor <- cursor(page, direction) do
-      {:noreply, request(socket, %{query | cursor: cursor})}
+      {:noreply, request(socket, put_in(state.query.cursor, cursor))}
     else
       _no_page_that_way -> {:noreply, socket}
     end
@@ -224,8 +287,12 @@ defmodule Cinder.Next.Collection do
   end
 
   def handle_event("select_all_matching", _params, socket) do
-    selection = RowSelection.select_all_matching(socket.assigns.selection)
-    {:noreply, change_selection(socket, selection)}
+    if all_matching_offer(socket.assigns.read, socket.assigns.selection) do
+      selection = RowSelection.select_all_matching(socket.assigns.selection)
+      {:noreply, change_selection(socket, selection)}
+    else
+      {:noreply, socket}
+    end
   end
 
   def handle_event("clear_selection", _params, socket) do
@@ -272,6 +339,12 @@ defmodule Cinder.Next.Collection do
   def handle_async(:read, exit, socket), do: {:noreply, read_done(socket, exit)}
   def handle_async(:bulk_action, result, socket), do: {:noreply, bulk_action_done(socket, result)}
 
+  # While a read runs, the page shown, and how many matched, may be an older
+  # query's, whatever started the read, so all matching isn't offered until it lands
+  defp all_matching_offer(read, selection) do
+    if !ReadState.loading?(read), do: RowSelection.all_matching_offer(selection)
+  end
+
   ## Bulk actions
 
   defp confirm_delay do
@@ -280,8 +353,8 @@ defmodule Cinder.Next.Collection do
 
   # On the records selected, as they're read (see `Engine.run_bulk_action/6`)
   defp run_bulk_action(socket, bulk_action) do
-    %{config: config, query: query, selection: selection} = socket.assigns
-    {source, fields, query, opts} = read_inputs(config, query)
+    %{config: config, state: state, selection: selection} = socket.assigns
+    {source, fields, query, opts} = read_inputs(config, state.query)
     opts = [action_opts: bulk_action.action_opts] ++ opts
     running = BulkActionState.running(bulk_action, RowSelection.count(selection))
     selection = RowSelection.to_engine(selection)
@@ -298,7 +371,7 @@ defmodule Cinder.Next.Collection do
   # user can try again.
   defp bulk_action_done(socket, result) do
     {status, value, errors} = bulk_result(result)
-    %{config: config, bulk_action: {:running, bulk_action, count}, query: query} = socket.assigns
+    %{config: config, bulk_action: {:running, bulk_action, count}} = socket.assigns
 
     if config.on_bulk_action_result do
       payload = %{
@@ -319,16 +392,16 @@ defmodule Cinder.Next.Collection do
       socket
     else
       selection = RowSelection.clear(socket.assigns.selection)
-      socket |> change_selection(selection) |> change_query(query)
+      socket |> change_selection(selection) |> read()
     end
   end
 
   # Where to is `State`'s
   defp leave_emptied_page(socket) do
-    %{config: config, page: page, query: query} = socket.assigns
+    %{config: config, page: page, state: state} = socket.assigns
 
-    case State.leave_emptied_page(query, page, config) do
-      {:move, query} -> move(socket, query)
+    case State.leave_emptied_page(state.query, page, config) do
+      {:move, query} -> move(socket, %{state | query: query})
       :stay -> socket
     end
   end
@@ -360,46 +433,49 @@ defmodule Cinder.Next.Collection do
     assign(socket, selection: selection, bulk_action: bulk_action)
   end
 
-  # A query the user asks for, from an event. Synced, it changes the URL, and the
-  # query changes when the URL comes back, which it has before the next event (see
+  # A state the user asks for, from an event. Synced, it changes the URL, and the
+  # state changes when the URL comes back, which it has before the next event (see
   # `UrlSync.patch/4`), so a quick second change starts from this one.
-  defp request(%{assigns: %{url_state: nil}} = socket, query), do: change_query(socket, query)
+  defp request(%{assigns: %{url_state: nil}} = socket, state), do: change_state(socket, state)
 
-  defp request(%{assigns: %{config: config, url_state: url_state}} = socket, query) do
-    UrlSync.patch(socket, url_state.uri, State.to_url(query, config),
+  defp request(%{assigns: %{config: config, url_state: url_state}} = socket, state) do
+    UrlSync.patch(socket, url_state.uri, State.to_url(state, config),
       owns: State.url_keys(config)
     )
   end
 
   # A move the collection makes itself (a rebuild, or leaving an emptied page), shown
-  # at once. Synced, the URL follows, and the query that comes back is the one shown,
+  # at once. Synced, the URL follows, and the state that comes back is the one shown,
   # so it isn't read again. A move can be made while the collection is updated, so
   # the URL is patched after this event (`UrlSync.patch_later/2`). A click already
   # waiting comes first, and the move's URL then undoes it: rare, as moves don't come
   # from clicking.
-  defp move(%{assigns: %{config: config}} = socket, query) do
+  defp move(%{assigns: %{config: config}} = socket, state) do
     if socket.assigns.url_state do
-      UrlSync.patch_later(State.to_url(query, config), owns: State.url_keys(config))
+      UrlSync.patch_later(State.to_url(state, config), owns: State.url_keys(config))
     end
 
-    change_query(socket, query)
+    change_state(socket, state)
   end
 
-  # Every new query (or the same one read again), and the reactions to it, then the
-  # read
-  defp change_query(socket, query) do
-    old = socket.assigns[:query]
+  # Every new state, and the reactions to it, then a read if the query changed (or
+  # it's the first). A new layout alone reads nothing. What reads the same query
+  # again on purpose (a bulk action, retrying, a rebuild) calls `read/1` itself.
+  defp change_state(socket, %State{query: query} = state) do
+    old = socket.assigns[:state]
 
     # A new query can make the selection stale (see `RowSelection.for_query/3`); a
-    # new collection has no query before it
+    # new collection has no state before it
     socket =
       if old do
-        change_selection(socket, RowSelection.for_query(socket.assigns.selection, old, query))
+        selection = RowSelection.for_query(socket.assigns.selection, old.query, query)
+        change_selection(socket, selection)
       else
         socket
       end
 
-    socket |> assign(:query, query) |> read()
+    socket = assign(socket, :state, state)
+    if old == nil or old.query != query, do: read(socket), else: socket
   end
 
   # Every page read (or the same page, when a rebuild changes what can be done with
@@ -416,7 +492,7 @@ defmodule Cinder.Next.Collection do
   # `ReadState.read_first?/3`). The controls' values are worked out here, rather than
   # in `render/1`, where they'd be new on every render.
   defp read(socket) do
-    %{config: config, query: query, read: state} = socket.assigns
+    %{config: config, state: %{query: query}, read: read_state} = socket.assigns
 
     socket =
       assign(socket,
@@ -439,7 +515,7 @@ defmodule Cinder.Next.Collection do
 
     disable_async? = Application.get_env(:ash, :disable_async?) == true
 
-    if ReadState.read_first?(state, config.initial_load, disable_async?) do
+    if ReadState.read_first?(read_state, config.initial_load, disable_async?) do
       read_done(socket, run.())
     else
       socket |> assign(:read, :loading) |> start_async(:read, run)
@@ -468,7 +544,14 @@ defmodule Cinder.Next.Collection do
   # that isn't one) moves to the last with records, or the first by keyset. A failed
   # page stays, to be tried again.
   defp read_done(socket, result) do
-    {state, page} = ReadState.done(result, socket.assigns.config.translate_error)
+    %{config: config, id: id} = socket.assigns
+    {state, page} = ReadState.done(result, config.translate_error)
+
+    if config.on_query_change && ReadState.loaded?(state) do
+      payload = %{query: page.query, count: page.count, component_id: id}
+      send(self(), {config.on_query_change, payload})
+    end
+
     socket = socket |> assign(read: state, page: page) |> after_read()
     if ReadState.failed?(state), do: socket, else: leave_emptied_page(socket)
   end
@@ -501,7 +584,7 @@ defmodule Cinder.Next.Collection do
             type="search"
             id={"#{@id}-search"}
             name="search"
-            value={@query.search}
+            value={@state.query.search}
             placeholder={@config.search.placeholder || dgettext("cinder", "Search...")}
             phx-debounce="300"
           />
@@ -515,33 +598,47 @@ defmodule Cinder.Next.Collection do
           })}
         </div>
       </form>
+      <div
+        :if={match?([_, _ | _], @config.layouts)}
+        id={"#{@id}-layout"}
+        role="group"
+        aria-label={dgettext("cinder", "Layout")}
+      >
+        <button
+          :for={layout <- @config.layouts}
+          type="button"
+          aria-pressed={to_string(layout == @state.layout)}
+          phx-click="layout"
+          phx-value-layout={layout}
+          phx-target={@myself}
+        >
+          {layout_label(layout)}
+        </button>
+      </div>
       <.bulk_bar
         :if={@config.bulk_actions != []}
         id={"#{@id}-bulk"}
         bulk_actions={@config.bulk_actions}
         count={RowSelection.count(@selection)}
         everything?={RowSelection.everything?(@selection)}
-        matching={RowSelection.all_matching_offer(@selection)}
+        matching={all_matching_offer(@read, @selection)}
         bulk_action={@bulk_action}
         confirm_component={@config.bulk_action_confirm || (&bulk_action_confirm/1)}
         target={@myself}
       />
-      <table aria-busy={ReadState.loading?(@read) && "true"}>
+      <table :if={@state.layout == :table} aria-busy={ReadState.loading?(@read) && "true"}>
         <Cinder.Renderers.SortIcon.head id={"#{@id}-head"}>
           <tr>
             <th :if={@config.selectable != false}>
-              <input
-                type="checkbox"
-                aria-label={dgettext("cinder", "Select all on this page")}
-                checked={RowSelection.page_selected?(@selection)}
-                disabled={MapSet.size(@selection.page_ids) == 0}
-                phx-click="select_page"
-                phx-target={@myself}
+              <.page_box
+                selection={@selection}
+                aria_label={dgettext("cinder", "Select all on this page")}
+                target={@myself}
               />
             </th>
             <th
               :for={column <- @config.columns}
-              aria-sort={column.sort && aria_sort(direction(@query.sort, column.field))}
+              aria-sort={column.sort && aria_sort(direction(@state.query.sort, column.field))}
             >
               <%= if column.sort do %>
                 <button
@@ -550,28 +647,70 @@ defmodule Cinder.Next.Collection do
                   phx-value-field={column.field}
                   phx-target={@myself}
                 >
-                  {column.label}{indicator(direction(@query.sort, column.field))}
+                  {column.label}{indicator(direction(@state.query.sort, column.field))}
                 </button>
               <% else %>
                 {column.label}
               <% end %>
             </th>
+            <%!-- Named, as an empty heading leaves a screen reader's column unnamed --%>
+            <th :if={@row_action_slot != []}>{dgettext("cinder", "Actions")}</th>
           </tr>
         </Cinder.Renderers.SortIcon.head>
         <tbody>
-          <tr :for={record <- @page.records}>
+          <tr
+            :for={{record, index} <- Enum.with_index(@page.records)}
+            :key={Config.item_key(@config, record, index)}
+            data-item-id={Config.item_id(@config, record)}
+            class={Config.item_class(@config, record)}
+          >
             <td :if={@config.selectable != false}>
               <.row_box
-                id={RowSelection.id(@selection, record)}
+                id={Config.item_id(@config, record)}
                 collection_id={@id}
+                label={dgettext("cinder", "Select row")}
                 selection={@selection}
                 target={@myself}
               />
             </td>
             <td :for={column <- @columns}>{render_slot(column, record)}</td>
+            <td :if={@row_action_slot != []}>
+              <span :for={action <- @row_action_slot}>{render_slot(action, record)}</span>
+            </td>
           </tr>
         </tbody>
       </table>
+      <%!-- A grid and a list are the same list of items, until theming lays them out --%>
+      <.sort_choice
+        :if={@state.layout != :table and @config.sort.choices != []}
+        id={"#{@id}-sort"}
+        label={@config.sort.label}
+        choices={@config.sort.choices}
+        sort={@state.query.sort}
+        target={@myself}
+      />
+      <label :if={@state.layout != :table and @config.selectable != false}>
+        <.page_box selection={@selection} aria_label={nil} target={@myself} />
+        {dgettext("cinder", "Select all on this page")}
+      </label>
+      <ul :if={@state.layout != :table} aria-busy={ReadState.loading?(@read) && "true"}>
+        <li
+          :for={{record, index} <- Enum.with_index(@page.records)}
+          :key={Config.item_key(@config, record, index)}
+          data-item-id={Config.item_id(@config, record)}
+          class={Config.item_class(@config, record)}
+        >
+          <.row_box
+            :if={@config.selectable != false}
+            id={Config.item_id(@config, record)}
+            collection_id={@id}
+            label={dgettext("cinder", "Select item")}
+            selection={@selection}
+            target={@myself}
+          />
+          {render_slot(@item_slot, record)}
+        </li>
+      </ul>
       <div :if={ReadState.loaded?(@read) and @page.records == []}>
         <%= if @empty_slot != [] do %>
           {render_slot(@empty_slot, @applied)}
@@ -603,7 +742,7 @@ defmodule Cinder.Next.Collection do
       <%!-- The page size can be chosen even on one page, so a user who chose more can go back to fewer --%>
       <nav
         :if={@config.pagination && (@page.previous? or @page.more? or size_choice?(@config))}
-        aria-label="Pagination"
+        aria-label={dgettext("cinder", "Pagination")}
       >
         <div :if={@page.previous? or @page.more?}>
           <button
@@ -623,7 +762,7 @@ defmodule Cinder.Next.Collection do
           :if={size_choice?(@config)}
           id={"#{@id}-page-size"}
           sizes={@config.pagination.size_options}
-          size={@query.page_size}
+          size={@state.query.page_size}
           target={@myself}
         />
       </nav>
@@ -722,14 +861,29 @@ defmodule Cinder.Next.Collection do
     """
   end
 
+  # A table's is in its heading, labelled by `aria_label`; a grid's or list's has a
+  # visible label around it
+  defp page_box(assigns) do
+    ~H"""
+    <input
+      type="checkbox"
+      aria-label={@aria_label}
+      checked={RowSelection.page_selected?(@selection)}
+      disabled={MapSet.size(@selection.page_ids) == 0}
+      phx-click="select_page"
+      phx-target={@target}
+    />
+    """
+  end
+
   defp row_box(assigns) do
     ~H"""
     <input
       type="checkbox"
       id={"#{@collection_id}-select-#{@id}"}
-      aria-label={dgettext("cinder", "Select row")}
+      aria-label={@label}
       checked={RowSelection.selected?(@selection, @id)}
-      disabled={@id not in @selection.page_ids}
+      disabled={@id not in @selection.page_ids and !RowSelection.selected?(@selection, @id)}
       phx-click="select"
       phx-value-id={@id}
       phx-target={@target}
@@ -768,6 +922,42 @@ defmodule Cinder.Next.Collection do
     """
   end
 
+  # The choice shown is the sort's first field and direction. When that isn't a
+  # choice (unsorted, or a direction from the query the cycle doesn't have), a blank
+  # is shown, so the select doesn't claim a sort that isn't applied.
+  defp sort_choice(assigns) do
+    first = List.first(assigns.sort)
+    chosen = Enum.find_value(assigns.choices, &({&1.field, &1.direction} == first && &1.value))
+    assigns = assign(assigns, :chosen, chosen)
+
+    ~H"""
+    <form id={@id} phx-change="choose_sort" phx-target={@target}>
+      <label>
+        {@label || dgettext("cinder", "Sort by")}
+        <select name="sort">
+          <option :if={!@chosen} value="" selected disabled></option>
+          <option :for={choice <- @choices} value={choice.value} selected={choice.value == @chosen}>
+            {choice_label(choice)}
+          </option>
+        </select>
+      </label>
+    </form>
+    """
+  end
+
+  defp layout_label(:table), do: dgettext("cinder", "Table")
+  defp layout_label(:grid), do: dgettext("cinder", "Grid")
+  defp layout_label(:list), do: dgettext("cinder", "List")
+
+  # The field's label is the app's, translated by the app if it gives one
+  defp choice_label(%{label: label, direction: direction}) do
+    if ascending?(direction) do
+      dgettext("cinder", "%{label}, ascending", label: label)
+    else
+      dgettext("cinder", "%{label}, descending", label: label)
+    end
+  end
+
   # An offset page (numbered) says which page to go to; a keyset one only which way
   defp page_click(%{page: nil}, direction), do: ["phx-click": "#{direction}_page"]
   defp page_click(%{page: page}, :previous), do: ["phx-click": "page", "phx-value-page": page - 1]
@@ -785,11 +975,12 @@ defmodule Cinder.Next.Collection do
 
   defp direction(sort, field) do
     case List.keyfind(sort, field, 0) do
-      {^field, direction} when direction in [:asc, :asc_nils_first, :asc_nils_last] -> :asc
-      {^field, _descending} -> :desc
+      {^field, direction} -> if ascending?(direction), do: :asc, else: :desc
       nil -> nil
     end
   end
+
+  defp ascending?(direction), do: direction in [:asc, :asc_nils_first, :asc_nils_last]
 
   defp aria_sort(:asc), do: "ascending"
   defp aria_sort(:desc), do: "descending"

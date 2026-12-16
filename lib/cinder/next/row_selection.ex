@@ -93,13 +93,19 @@ defmodule Cinder.Next.RowSelection do
   @doc """
   The selection after a record's box is clicked: selected, or not if it was. Only
   an id the page's boxes can change can be, so any other, from a forged event,
-  changes nothing.
+  changes nothing, except that a pick can always be unticked: one stays picked if
+  `selectable` changes to exclude it, and removing one is harmless.
   """
-  def toggle(%__MODULE__{ids: ids} = selection, id) do
+  def toggle(%__MODULE__{ids: ids, page_ids: page_ids} = selection, id) do
     cond do
-      id not in selection.page_ids -> selection
-      id in ids -> %{selection | ids: MapSet.delete(ids, id)}
-      true -> %{selection | ids: MapSet.put(ids, id)}
+      id in ids and (selection.mode == :ids or id in page_ids) ->
+        %{selection | ids: MapSet.delete(ids, id)}
+
+      id in page_ids ->
+        %{selection | ids: MapSet.put(ids, id)}
+
+      true ->
+        selection
     end
   end
 
@@ -165,11 +171,17 @@ defmodule Cinder.Next.RowSelection do
   def for_query(selection, %Query{} = old, %Query{} = new) do
     cond do
       old.arguments != new.arguments -> clear(selection)
-      selection.mode == :ids -> selection
-      {old.filters, old.search} != {new.filters, new.search} -> clear(selection)
-      true -> selection
+      {old.filters, old.search} == {new.filters, new.search} -> selection
+      true -> new_matching(selection)
     end
   end
+
+  @doc """
+  The selection when what matches changes (a new search or filter, or new fields to
+  search or filter applied ones by): all matching ends; ids picked stay.
+  """
+  def new_matching(%__MODULE__{mode: :ids} = selection), do: selection
+  def new_matching(selection), do: clear(selection)
 
   @doc "Whether what's selected differs, ignoring the page shown."
   def changed?(old, new), do: {old.mode, old.ids} != {new.mode, new.ids}

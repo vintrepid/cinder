@@ -22,9 +22,10 @@ defmodule Cinder.Next.ConfigTest do
          fields,
          options \\ [id: "albums", resource: Music.Album],
          arguments \\ [],
-         bulk_actions \\ []
+         bulk_actions \\ [],
+         item? \\ false
        ) do
-    Config.build(options, fields, arguments, bulk_actions)
+    Config.build(options, fields, arguments, bulk_actions, item?)
   end
 
   test "each column has a label, the humanised field unless one's given" do
@@ -38,6 +39,25 @@ defmodule Cinder.Next.ConfigTest do
 
     assert Enum.map(config.columns, & &1.label) ==
              ["Title", "Artist > Name", "Details > Recorded On", "Cost"]
+  end
+
+  # 0.18's action column was a `<:col>` with no field
+  test "a field with no name is named by its number, and its label if it has one" do
+    missing =
+      " is missing its required `name` attribute. " <>
+        "For links or buttons on each row, use <:row_action :let={record}> instead."
+
+    nameless = fn label -> Map.delete(field(nil, label: label), :name) end
+
+    for {fields, declaration} <- [
+          {[field("title"), nameless.("Actions")], ~s(<:field> #2 \(label="Actions"\))},
+          {[nameless.(""), field("title")], "<:field> #1"},
+          {[nameless.(nil), field("title")], "<:field> #1"}
+        ] do
+      assert_raise ArgumentError,
+                   ~s(<Cinder.Next.collection id="albums"> ) <> declaration <> missing,
+                   fn -> build(fields) end
+    end
   end
 
   test "each column is a field, to load what it shows" do
@@ -56,13 +76,17 @@ defmodule Cinder.Next.ConfigTest do
   test "a resource and a query together, or neither, is an error" do
     query = Ash.Query.new(Music.Album)
 
-    assert_raise ArgumentError, "give a collection a `resource` or a `query`, not both", fn ->
-      build([field("title")], id: "albums", resource: Music.Album, query: query)
-    end
+    assert_raise ArgumentError,
+                 ~s(<Cinder.Next.collection id="albums">: give a collection a `resource` or a `query`, not both),
+                 fn ->
+                   build([field("title")], id: "albums", resource: Music.Album, query: query)
+                 end
 
-    assert_raise ArgumentError, "a collection needs a `resource` or a `query`", fn ->
-      build([field("title")], id: "albums")
-    end
+    assert_raise ArgumentError,
+                 ~s(<Cinder.Next.collection id="albums">: a collection needs a `resource` or a `query`),
+                 fn ->
+                   build([field("title")], id: "albums")
+                 end
   end
 
   test "an option of the wrong type is an error naming the collection" do
@@ -99,7 +123,7 @@ defmodule Cinder.Next.ConfigTest do
 
   test "a column with no content is an error" do
     assert_raise ArgumentError,
-                 ~s(<:field name="title"> needs content, such as <:field :let={record} name="title">{record.title}</:field>),
+                 ~s(<Cinder.Next.collection id="albums"> <:field name="title"> needs content, such as <:field :let={record} name="title">{record.title}</:field>),
                  fn ->
                    build([field("title", inner_block: nil)])
                  end
@@ -107,7 +131,7 @@ defmodule Cinder.Next.ConfigTest do
 
   test "a column attribute of the wrong type is an error naming the column" do
     assert_raise ArgumentError,
-                 ~s(<:field name="title">: invalid value for :label option: expected string, got: 123),
+                 ~s(<Cinder.Next.collection id="albums"> <:field name="title">: invalid value for :label option: expected string, got: 123),
                  fn ->
                    build([field("title", label: 123)])
                  end
@@ -184,13 +208,24 @@ defmodule Cinder.Next.ConfigTest do
         ])
 
       assert Enum.map(config.columns, & &1.sort) == [
-               %{cycle: [nil, :asc, :desc]},
-               %{cycle: [:desc, :asc, nil]},
+               %{cycle: [nil, :asc, :desc], then: []},
+               %{cycle: [:desc, :asc, nil], then: []},
                nil
              ]
 
       assert Enum.map(config.fields, &{&1.name, &1.sortable?}) ==
                [{"title", true}, {"added_at", true}, {"price", false}]
+    end
+
+    test "a column's tiebreakers go to the engine, which checks them" do
+      config = build([field("price", sort: [then: ["title", "added_at"]])])
+      assert [%{name: "price", then: ["title", "added_at"]}] = config.fields
+
+      assert_raise ArgumentError,
+                   ~s(<Cinder.Next.collection id="albums">: "price"'s tiebreaker "nope" is not a field of Music.Album),
+                   fn ->
+                     build([field("price", sort: [then: ["nope"]])])
+                   end
     end
 
     test "the sort mode defaults to plain replacement with Shift-click for additional fields" do
@@ -224,10 +259,19 @@ defmodule Cinder.Next.ConfigTest do
 
     test "a cycle with something that isn't a direction is an error naming the column" do
       assert_raise ArgumentError,
-                   ~s(<:field name="title">: invalid list in :cycle option: invalid value for list ) <>
+                   ~s(<Cinder.Next.collection id="albums"> <:field name="title">: invalid list in :cycle option: invalid value for list ) <>
                      "element at position 0: expected one of [nil, :asc, :desc, :asc_nils_first, " <>
                      ":asc_nils_last, :desc_nils_first, :desc_nils_last], got: :up (in options [:sort])",
                    fn -> build([field("title", sort: [cycle: [:up, :down]])]) end
+    end
+
+    # It would never sort, or crash finding its first direction
+    test "a cycle with no direction is an error naming the column" do
+      for cycle <- [[], [nil]] do
+        assert_raise ArgumentError,
+                     ~s(<Cinder.Next.collection id="albums"> <:field name="title">: a sort cycle needs a direction, got: #{inspect(cycle)}),
+                     fn -> build([field("title", sort: [cycle: cycle])]) end
+      end
     end
 
     test "a sort mode that isn't one, or is a string, is an error naming the collection" do
@@ -246,6 +290,51 @@ defmodule Cinder.Next.ConfigTest do
       query = Ash.Query.sort(Music.Album, title: :desc)
       config = build([field("title", sort: [cycle: [:asc, :desc]])], id: "albums", query: query)
       assert config.sort.default == [{"title", :desc}]
+    end
+
+    test "the choices without headings: each sortable field's directions, in order, without nil" do
+      config =
+        build([
+          field("title", sort: true),
+          field("price"),
+          field("release_date", label: "Released", sort: [cycle: [:desc_nils_last, nil, :asc]]),
+          field("artist.name", sort: true, column: false, inner_block: nil)
+        ])
+
+      assert config.sort.choices == [
+               %{value: "title", field: "title", direction: :asc, label: "Title"},
+               %{value: "-title", field: "title", direction: :desc, label: "Title"},
+               %{
+                 value: "--release_date",
+                 field: "release_date",
+                 direction: :desc_nils_last,
+                 label: "Released"
+               },
+               %{
+                 value: "release_date",
+                 field: "release_date",
+                 direction: :asc,
+                 label: "Released"
+               },
+               %{
+                 value: "artist.name",
+                 field: "artist.name",
+                 direction: :asc,
+                 label: "Artist > Name"
+               },
+               %{
+                 value: "-artist.name",
+                 field: "artist.name",
+                 direction: :desc,
+                 label: "Artist > Name"
+               }
+             ]
+    end
+
+    test "the choices' label is the collection's own, if given" do
+      assert build([field("title", sort: true)]).sort.label == nil
+      options = [id: "albums", resource: Music.Album, sort: [label: "Order by"]]
+      assert build([field("title", sort: true)], options).sort.label == "Order by"
     end
   end
 
@@ -331,7 +420,8 @@ defmodule Cinder.Next.ConfigTest do
 
     test "a filter type that doesn't exist is an error naming the field" do
       assert_raise ArgumentError,
-                   ~s("title" can't be filtered: :nope is not a filter type (known: :autocomplete, ) <>
+                   ~s(<Cinder.Next.collection id="albums">: ) <>
+                     ~s("title" can't be filtered: :nope is not a filter type (known: :autocomplete, ) <>
                      ":boolean, :checkbox, :date, :date_range, :multi_checkboxes, :multi_select, " <>
                      ":number_range, :radio_group, :select, :text)",
                    fn -> build([field("title", filter: [type: :nope])]) end
@@ -339,14 +429,15 @@ defmodule Cinder.Next.ConfigTest do
 
     test "a filter type given as a string is an error naming the column" do
       assert_raise ArgumentError,
-                   ~s(<:field name="title">: invalid value for :type option: ) <>
+                   ~s(<Cinder.Next.collection id="albums"> <:field name="title">: ) <>
+                     "invalid value for :type option: " <>
                      ~s|expected atom, got: "select" (in options [:filter])|,
                    fn -> build([field("title", filter: [type: "select"])]) end
     end
 
     test "a filter that isn't `true` or a keyword list is an error naming the column" do
       assert_raise ArgumentError,
-                   ~s(<:field name="title">: invalid value for :filter option: ) <>
+                   ~s(<Cinder.Next.collection id="albums"> <:field name="title">: invalid value for :filter option: ) <>
                      ~s(expected keyword list, got: "select"),
                    fn -> build([field("title", filter: "select")]) end
     end
@@ -421,7 +512,7 @@ defmodule Cinder.Next.ConfigTest do
 
     test "searching a field that can't be searched is an error naming the field" do
       assert_raise ArgumentError,
-                   ~s("artist" can't be searched: it is a relationship, not a field),
+                   ~s(<Cinder.Next.collection id="albums">: "artist" can't be searched: it is a relationship, not a field),
                    fn ->
                      build([field("artist", search: true)])
                    end
@@ -437,7 +528,7 @@ defmodule Cinder.Next.ConfigTest do
 
     assert Enum.map(config.columns, & &1.field) == ["title"]
 
-    assert [%{name: "title", column?: true}, %{name: "genre", column?: false, load: nil}] =
+    assert [%{name: "title", load?: true}, %{name: "genre", load?: false, load: nil}] =
              config.fields
 
     assert [%{column: %{field: "genre", label: "Genre"}, module: Cinder.Filters.Select}] =
@@ -448,21 +539,136 @@ defmodule Cinder.Next.ConfigTest do
     config =
       build([
         field("title", sort: [cycle: [:asc, :desc]]),
-        field("price", sort: [cycle: [:desc, :asc]], column: false)
+        field("price", sort: [cycle: [:desc, :asc]], column: false, inner_block: nil)
       ])
 
     assert config.sort.default == [{"title", :asc}]
   end
 
+  test "a field with `column={false}` and content is an error, as it would never show" do
+    assert_raise ArgumentError,
+                 ~s(<Cinder.Next.collection id="albums"> <:field name="genre" column={false}> has content, but no column to show it in),
+                 fn -> build([field("title"), field("genre", column: false)]) end
+  end
+
   test "a second <:field> for a name is an error" do
     assert_raise ArgumentError,
-                 ~s(<:field name="title"> is declared twice: each field is declared once),
+                 ~s(<Cinder.Next.collection id="albums"> <:field name="title"> is declared twice: each field is declared once),
                  fn -> build([field("title"), field("title", sort: true)]) end
   end
 
   test "a field the resource doesn't have is an error" do
-    assert_raise ArgumentError, ~s("nope" is not a field of Music.Album), fn ->
-      build([field("nope")])
+    assert_raise ArgumentError,
+                 ~s(<Cinder.Next.collection id="albums">: "nope" is not a field of Music.Album),
+                 fn ->
+                   build([field("nope")])
+                 end
+  end
+
+  describe "layouts" do
+    defp layout(layout), do: [id: "albums", resource: Music.Album, layout: layout]
+
+    # With an `<:item>`
+    defp build_with_item(fields, options), do: build(fields, options, [], [], true)
+
+    # Fields for a grid or a list alone: no content, as there's no table to show it
+    defp declared_only, do: [field("title", inner_block: nil)]
+
+    test "a table by default, or a grid or a list, given as an atom or a string" do
+      assert %{layout: :table, layouts: [:table]} = build([field("title")])
+      assert %{layout: :grid, layouts: [:grid]} = build_with_item(declared_only(), layout(:grid))
+      assert %{layout: :list, layouts: [:list]} = build_with_item(declared_only(), layout("list"))
+    end
+
+    test "a list of layouts to switch between, in its order, starting on the first" do
+      config = build_with_item([field("title")], layout([:grid, "table", :list]))
+      assert %{layout: :grid, layouts: [:grid, :table, :list]} = config
+      assert Enum.map(config.columns, & &1.field) == ["title"]
+    end
+
+    test "a layout that isn't one, no layouts, or one listed twice, is an error" do
+      for {layout, problem} <- [
+            {:cards, "expected one of [:table, :grid, :list], or a list of them, got: :cards"},
+            {[:table, :cards],
+             "expected one of [:table, :grid, :list], or a list of them, got: [:table, :cards]"},
+            {[], "expected one of [:table, :grid, :list], or a list of them, got: []"},
+            {[:table, "table"], ~s(expected each layout once, got: [:table, "table"])}
+          ] do
+        assert_raise ArgumentError,
+                     ~s(<Cinder.Next.collection id="albums">: invalid value for :layout option: ) <>
+                       problem,
+                     fn -> build_with_item([field("title")], layout(layout)) end
+      end
+    end
+
+    test "a grid or a list without an <:item> is an error" do
+      assert_raise ArgumentError,
+                   ~s(<Cinder.Next.collection id="albums">: layout={:grid} shows each ) <>
+                     "record's <:item>, so needs one",
+                   fn -> build(declared_only(), layout(:grid)) end
+
+      assert_raise ArgumentError,
+                   ~s(<Cinder.Next.collection id="albums">: layout={[:table, :list]} shows ) <>
+                     "each record's <:item>, so needs one",
+                   fn -> build([field("title")], layout([:table, :list])) end
+    end
+
+    test "an <:item> without a grid or a list to show it in is an error" do
+      assert_raise ArgumentError,
+                   ~s(<Cinder.Next.collection id="albums">: layout={:table} has no grid or ) <>
+                     "list to show each record's <:item> in: list one too, as in " <>
+                     "layout={[:table, :grid]}",
+                   fn -> build_with_item([field("title")], layout(:table)) end
+    end
+
+    test "a table with no column is an error" do
+      assert_raise ArgumentError,
+                   ~s(<Cinder.Next.collection id="albums">: a table needs a column: give a ) <>
+                     "<:field> content, or show each record's <:item> with layout={:grid}",
+                   fn -> build([field("title", column: false, inner_block: nil)]) end
+    end
+
+    test "without a table, fields aren't columns, but are loaded for the <:item>" do
+      config =
+        build_with_item(
+          [
+            field("title", inner_block: nil),
+            field("artist.name", filter: true, inner_block: nil)
+          ],
+          layout(:grid)
+        )
+
+      assert config.columns == []
+      assert [%{name: "title"}, %{name: "artist.name", load: {:artist, []}}] = config.fields
+    end
+
+    test "without a table, a field with content is an error, as it would never show" do
+      assert_raise ArgumentError,
+                   ~s(<Cinder.Next.collection id="albums"> <:field name="title"> has content, but only a table shows it, ) <>
+                     "and layout={:grid} has none",
+                   fn -> build_with_item([field("title")], layout(:grid)) end
+    end
+
+    test "with a table, a field without content still needs `column={false}`" do
+      assert_raise ArgumentError,
+                   ~s(<Cinder.Next.collection id="albums"> <:field name="genre"> needs content, such as <:field :let={record} name="genre">{record.genre}</:field>),
+                   fn ->
+                     build_with_item(
+                       [field("title"), field("genre", inner_block: nil)],
+                       layout([:table, :grid])
+                     )
+                   end
+    end
+
+    test "with an <:item>, a field that isn't a column is still loaded, for the <:item>" do
+      config =
+        build_with_item(
+          [field("title"), field("artist.name", column: false, inner_block: nil)],
+          layout([:table, :grid])
+        )
+
+      assert Enum.map(config.columns, & &1.field) == ["title"]
+      assert [%{name: "title"}, %{name: "artist.name", load: {:artist, []}}] = config.fields
     end
   end
 
@@ -538,6 +744,42 @@ defmodule Cinder.Next.ConfigTest do
         )
 
       assert Config.same_records?(old, new)
+    end
+  end
+
+  # On a rebuild, with the same search and filter values: whether they still match
+  # the same records, for all matching
+  describe "same_matching?/2" do
+    test "which fields are searched, and how each is filtered, count" do
+      old = build([field("title", search: true), field("genre", filter: true)])
+
+      for fields <- [
+            [field("title", search: true), field("genre", filter: true, search: true)],
+            [field("title"), field("genre", filter: true)],
+            [field("title", search: true), field("genre", filter: [type: :text])],
+            [field("title", search: true), field("genre")]
+          ] do
+        refute Config.same_matching?(old, build(fields)), inspect(fields)
+      end
+    end
+
+    test "the order they're declared in doesn't" do
+      old = build([field("title", search: true), field("genre", filter: true)])
+      new = build([field("genre", filter: true), field("title", search: true)])
+      assert Config.same_matching?(old, new)
+    end
+
+    test "labels, sorting and other fields don't" do
+      old = build([field("title", search: true), field("genre", filter: true)])
+
+      new =
+        build([
+          field("title", search: true, label: "Name", sort: true),
+          field("genre", filter: true),
+          field("release_date")
+        ])
+
+      assert Config.same_matching?(old, new)
     end
   end
 
@@ -680,8 +922,9 @@ defmodule Cinder.Next.ConfigTest do
       Map.take(config, [:selectable, :primary_key, :on_selection_change])
     end
 
+    # The primary key identifies each row and item, selectable or not
     test "nothing is selectable unless asked" do
-      assert selection([]) == %{selectable: false, primary_key: nil, on_selection_change: nil}
+      assert selection([]) == %{selectable: false, primary_key: :id, on_selection_change: nil}
     end
 
     test "every record, or those a function picks, by their primary key" do
@@ -695,12 +938,23 @@ defmodule Cinder.Next.ConfigTest do
     # No one field identifies a record, so the selection couldn't say which
     test "a resource whose primary key isn't one attribute can't be selectable" do
       options = [id: "codes", resource: TestCompositeKey]
-      assert build([field("code")], options).selectable == false
+      assert %{selectable: false, primary_key: nil} = build([field("code")], options)
 
       assert_raise ArgumentError,
                    ~s(<Cinder.Next.collection id="codes">: `selectable` can't be used: ) <>
                      "TestCompositeKey's primary key isn't a single attribute: [:album_id, :position]",
                    fn -> build([field("code")], [selectable: true] ++ options) end
+    end
+
+    # LiveView raises on a duplicate key, so without a primary key of one attribute
+    # it's the row's place, as LiveView's own default is
+    test "a record's key is its primary key, or its place without one" do
+      id = Ash.UUID.generate()
+      config = build([field("title")])
+      assert Config.item_key(config, %Music.Album{id: id}, 3) == id
+
+      config = build([field("code")], id: "codes", resource: TestCompositeKey)
+      assert Config.item_key(config, %TestCompositeKey{position: 1, code: "A"}, 3) == 3
     end
   end
 
@@ -750,7 +1004,7 @@ defmodule Cinder.Next.ConfigTest do
       options = [id: "artists", resource: Music.Artist, selectable: true]
 
       assert_raise ArgumentError,
-                   ~s(<:bulk_action name="read">: Music.Artist has no update or destroy action ) <>
+                   ~s(<Cinder.Next.collection id="artists"> <:bulk_action name="read">: Music.Artist has no update or destroy action ) <>
                      "\"read\" (its update and destroy actions: :destroy)",
                    fn -> build([field("name")], options, [], [bulk_action(action: "read")]) end
     end
@@ -758,14 +1012,15 @@ defmodule Cinder.Next.ConfigTest do
     # The name says which action an event is for, and a function has none
     test "a function needs a name" do
       assert_raise ArgumentError,
-                   "<:bulk_action> runs a function, so needs a `name` to go by",
+                   ~s(<Cinder.Next.collection id="albums"> <:bulk_action> runs a function) <>
+                     ", so needs a `name` to go by",
                    fn -> bulk_actions([bulk_action(action: fn query, _opts -> query end)]) end
     end
 
     # It'd be ignored, and as a new closure on every render, would rebuild the config
     test "content is an error, as its button's text is its `label`" do
       assert_raise ArgumentError,
-                   ~s(<:bulk_action name="destroy"> takes no content: ) <>
+                   ~s(<Cinder.Next.collection id="albums"> <:bulk_action name="destroy"> takes no content: ) <>
                      ~s(give its button's text as `label`, as in <:bulk_action label="Delete" />),
                    fn ->
                      bulk_actions([
@@ -776,7 +1031,7 @@ defmodule Cinder.Next.ConfigTest do
 
     test "a name declared twice is an error" do
       assert_raise ArgumentError,
-                   ~s(<:bulk_action name="destroy"> is declared twice: ) <>
+                   ~s(<Cinder.Next.collection id="albums"> <:bulk_action name="destroy"> is declared twice: ) <>
                      "give each bulk action its own `name`",
                    fn ->
                      bulk_actions([bulk_action(action: :destroy), bulk_action(action: :destroy)])
@@ -796,7 +1051,7 @@ defmodule Cinder.Next.ConfigTest do
 
     test "an option of the wrong type is an error naming it" do
       assert_raise ArgumentError,
-                   ~s(<:bulk_action name="destroy">: invalid value for :confirm option: ) <>
+                   ~s(<Cinder.Next.collection id="albums"> <:bulk_action name="destroy">: invalid value for :confirm option: ) <>
                      "expected string, got: true",
                    fn -> bulk_actions([bulk_action(action: :destroy, confirm: true)]) end
     end
@@ -821,13 +1076,13 @@ defmodule Cinder.Next.ConfigTest do
     # bulk options, which grows with Ash.
     test "an option an update or destroy doesn't take is an error" do
       assert_raise ArgumentError,
-                   ~r/^<:bulk_action name="remaster">: unknown options \[:nope\], valid options are: \[/,
+                   ~r/^<Cinder\.Next\.collection id="albums"> <:bulk_action name="remaster">: unknown options \[:nope\], valid options are: \[/,
                    fn ->
                      bulk_actions([bulk_action(action: :remaster, action_opts: [nope: 1])])
                    end
 
       assert_raise ArgumentError,
-                   ~s(<:bulk_action name="destroy">: give `actor` as the collection's own ) <>
+                   ~s(<Cinder.Next.collection id="albums"> <:bulk_action name="destroy">: give `actor` as the collection's own ) <>
                      "attribute, not in `action_opts`",
                    fn ->
                      bulk_actions([bulk_action(action: :destroy, action_opts: [actor: 1])])
@@ -866,14 +1121,14 @@ defmodule Cinder.Next.ConfigTest do
 
     test "an argument the action doesn't have is an error" do
       assert_raise ArgumentError,
-                   ~s("nope" is not an argument of Music.Album's :by_genre action),
+                   ~s(<Cinder.Next.collection id="albums">: "nope" is not an argument of Music.Album's :by_genre action),
                    fn -> build([field("title")], @by_genre, [argument("nope")]) end
     end
 
     # It'd be ignored, and as a new closure on every render, would rebuild the config
     test "content is an error, as its input is given with `input`" do
       assert_raise ArgumentError,
-                   ~s(<:argument name="genre"> takes no content: give its input with `input`, ) <>
+                   ~s(<Cinder.Next.collection id="albums"> <:argument name="genre"> takes no content: give its input with `input`, ) <>
                      ~s(as in <:argument name="genre" input={[label: "Genre"]} />),
                    fn ->
                      build([field("title")], @by_genre, [
@@ -884,7 +1139,7 @@ defmodule Cinder.Next.ConfigTest do
 
     test "an argument declared twice is an error" do
       assert_raise ArgumentError,
-                   ~s(<:argument name="genre"> is declared twice: each argument is declared once),
+                   ~s(<Cinder.Next.collection id="albums"> <:argument name="genre"> is declared twice: each argument is declared once),
                    fn ->
                      build([field("title")], @by_genre, [argument("genre"), argument("genre")])
                    end
@@ -893,17 +1148,17 @@ defmodule Cinder.Next.ConfigTest do
     # They'd share a name in the form and the URL
     test "an argument named as a <:field>, one of the collection's URL params, or another argument's `param`, is an error" do
       assert_raise ArgumentError,
-                   ~s(<:argument name="title"> clashes with <:field name="title"> in the form and the URL: ) <>
+                   ~s(<Cinder.Next.collection id="albums"> <:argument name="title"> clashes with <:field name="title"> in the form and the URL: ) <>
                      ~s(give it another name there with `param`),
                    fn -> build([field("title")], @by_inputs, [argument("title")]) end
 
       assert_raise ArgumentError,
-                   ~s(<:argument name="page"> clashes with the collection's own URL param "page": ) <>
+                   ~s(<Cinder.Next.collection id="albums"> <:argument name="page"> clashes with the collection's own URL param "page": ) <>
                      ~s(give it another name there with `param`),
                    fn -> build([field("title")], @by_inputs, [argument("page")]) end
 
       assert_raise ArgumentError,
-                   ~s(<:argument name="size"> clashes with <:argument name="title"> in the form and the URL: ) <>
+                   ~s(<Cinder.Next.collection id="albums"> <:argument name="size"> clashes with <:argument name="title"> in the form and the URL: ) <>
                      ~s(give it another name there with `param`),
                    fn ->
                      build([field("price")], @by_inputs, [
@@ -911,6 +1166,18 @@ defmodule Cinder.Next.ConfigTest do
                        argument("size", param: "title")
                      ])
                    end
+    end
+
+    test "an argument's `param` can't be `layout` when the collection can switch layouts" do
+      switching = @by_inputs ++ [layout: [:table, :grid]]
+      arguments = [argument("title", param: "layout")]
+
+      assert_raise ArgumentError,
+                   ~s(<Cinder.Next.collection id="albums"> <:argument name="title"> clashes with the collection's own URL param "layout": ) <>
+                     ~s(give it another name there with `param`),
+                   fn -> build([field("title")], switching, arguments, [], true) end
+
+      assert [%{param: "layout"}] = build([field("title")], @by_inputs, arguments).arguments
     end
 
     test "a `param` is what an argument goes by in the form and the URL" do
@@ -930,7 +1197,7 @@ defmodule Cinder.Next.ConfigTest do
       query = Ash.Query.for_read(Music.Album, :by_genre, %{genre: :rock})
 
       assert_raise ArgumentError,
-                   ~s("genre" can't be given: the query is already prepared for :by_genre, ) <>
+                   ~s(<Cinder.Next.collection id="albums">: "genre" can't be given: the query is already prepared for :by_genre, ) <>
                      "so the action has run without it. Give the action as `action` instead",
                    fn ->
                      build([field("title")], [id: "albums", query: query], [argument("genre")])
@@ -939,7 +1206,7 @@ defmodule Cinder.Next.ConfigTest do
 
     test "an unknown option is an error" do
       assert_raise ArgumentError,
-                   ~s(<:argument name="genre">: unknown options [:nope], valid options are: [:name, :param, :input]),
+                   ~s(<Cinder.Next.collection id="albums"> <:argument name="genre">: unknown options [:nope], valid options are: [:name, :param, :input]),
                    fn -> build([field("title")], @by_genre, [argument("genre", nope: true)]) end
     end
   end

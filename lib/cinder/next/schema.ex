@@ -29,6 +29,21 @@ defmodule Cinder.Next.Schema do
       type: {:keyword_list, Cinder.Engine.read_opts()},
       doc: "More options for the read, as `Ash.read/2` takes them."
     ],
+    layout: [
+      type: {:custom, __MODULE__, :layouts, []},
+      default: [:table],
+      doc:
+        "How the records show: a `:table` of the fields' columns, " <>
+          "or a `:grid` or `:list` of each record's `<:item>`. " <>
+          "A list of them can be switched between, starting on the first."
+    ],
+    item_class: [
+      # `false` and `nil` are no class, as in HEEx, so `@flag && "class"` works
+      type: {:or, [nil, {:literal, false}, :string, {:list, :any}, {:fun, 1}]},
+      doc:
+        "A class for each row and item: as HEEx's `class` takes it, " <>
+          "or a function given the record that returns one."
+    ],
     sort: [
       type:
         {:keyword_list,
@@ -38,6 +53,10 @@ defmodule Cinder.Next.Schema do
              default: :shift_multi,
              doc:
                "How a header combines sort fields. With :shift_multi, Shift-click appends to the current sort."
+           ],
+           label: [
+             type: :string,
+             doc: "The sort's label in a grid or list (default: \"Sort by\")."
            ]
          ]},
       default: [],
@@ -105,6 +124,10 @@ defmodule Cinder.Next.Schema do
       type: :atom,
       doc: "A message to send the LiveView when a bulk action has run."
     ],
+    on_query_change: [
+      type: :atom,
+      doc: "A message to send the LiveView with each read's query, without paging."
+    ],
     bulk_action_confirm: [
       type: {:fun, 1},
       doc: "A function component asking the user to confirm a bulk action."
@@ -148,7 +171,13 @@ defmodule Cinder.Next.Schema do
              type: {:list, {:in, [nil | @directions]}},
              default: [nil, :asc, :desc],
              doc:
-               "The directions clicking the heading steps through. Without `nil`, it's always sorted."
+               "The directions clicking the heading steps through, at least one. Without `nil`, it's always sorted."
+           ],
+           then: [
+             type: {:list, :string},
+             default: [],
+             doc:
+               "Fields that order what this one's sort leaves tied, in its direction, after the whole sort."
            ]
          ]},
       doc: "Sort by the field, by clicking its heading: `sort`, or `sort={[cycle: [...]]}`."
@@ -209,15 +238,17 @@ defmodule Cinder.Next.Schema do
   def argument, do: @argument
   def bulk_action, do: @bulk_action
 
-  @doc "The collection's options, checked."
+  @doc """
+  The collection's options, checked. Its errors don't name the collection:
+  `Cinder.Next.Config.build/5` names it for every error.
+  """
   def validate_collection!(options) do
-    declaration = ~s(<Cinder.Next.collection id="#{options[:id]}">)
-    check_query_opts!(options[:query_opts] || [], declaration)
+    check_query_opts!(options[:query_opts] || [])
 
     # Checking `query_opts` against the read options' schema fills in Ash's
     # defaults, which are Ash's to apply: only the options given are kept
     options
-    |> validate!(@collection, declaration)
+    |> validate!(@collection, nil)
     |> Keyword.replace(:query_opts, options[:query_opts])
   end
 
@@ -232,9 +263,31 @@ defmodule Cinder.Next.Schema do
     end
   end
 
+  @layouts [:table, :grid, :list]
+
+  @doc """
+  A Spark custom type for `layout`: one layout or a list, each as an atom or its
+  string, always given back as a list.
+  """
+  def layouts(value) do
+    layouts = Enum.map(List.wrap(value), &one_of(&1, @layouts))
+
+    cond do
+      layouts == [] or Enum.any?(layouts, &match?({:error, _}, &1)) ->
+        {:error,
+         "expected one of #{inspect(@layouts)}, or a list of them, got: #{inspect(value)}"}
+
+      Enum.uniq(layouts) != layouts ->
+        {:error, "expected each layout once, got: #{inspect(value)}"}
+
+      true ->
+        {:ok, Enum.map(layouts, fn {:ok, layout} -> layout end)}
+    end
+  end
+
   # Before the schema, which would only call these unknown: `select`, and the
   # collection's own attributes (such as `actor` and `tenant`)
-  defp check_query_opts!(query_opts, declaration) do
+  defp check_query_opts!(query_opts) do
     explained = [:select | Keyword.keys(@collection) -- Keyword.keys(Cinder.Engine.read_opts())]
 
     if Keyword.keyword?(query_opts) do
@@ -244,12 +297,12 @@ defmodule Cinder.Next.Schema do
 
         :select ->
           raise ArgumentError,
-                "#{declaration}: `select` isn't a read option: " <>
+                "`select` isn't a read option: " <>
                   "select on the query instead, as in query={Ash.Query.select(Resource, [...])}"
 
         key ->
           raise ArgumentError,
-                "#{declaration}: give `#{key}` as the collection's own attribute, not in `query_opts`"
+                "give `#{key}` as the collection's own attribute, not in `query_opts`"
       end
     end
   end
@@ -318,12 +371,14 @@ defmodule Cinder.Next.Schema do
   defp shorthand({key, false}) when key in [:sort, :filter], do: []
   defp shorthand(attribute), do: [attribute]
 
-  # An attr given as `nil` means "not given"
+  # An attr given as `nil` means "not given". The collection's own errors have no
+  # declaration: `Config.build/5` names the collection for every error.
   defp validate!(options, schema, declaration) do
     options = Enum.reject(options, fn {_key, value} -> is_nil(value) end)
 
     case Spark.Options.validate(options, schema) do
       {:ok, options} -> options
+      {:error, error} when is_nil(declaration) -> raise ArgumentError, message(error)
       {:error, error} -> raise ArgumentError, "#{declaration}: #{message(error)}"
     end
   end

@@ -62,7 +62,7 @@ defmodule Cinder.MixProject do
       {:ash, ">= 3.38.1"},
       {:ash_sql, ">= 0.6.3", optional: true},
       {:lazy_html, ">= 0.1.0", only: :test},
-      {:ash_phoenix, ">= 2.3.26"},
+      {:ash_phoenix, ">= 2.3.27"},
       {:phoenix_live_view, ">= 1.2.13"},
       {:gettext, ">= 1.0.2"},
       {:usage_rules, ">= 1.3.1", only: [:dev]},

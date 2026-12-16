@@ -29,9 +29,18 @@ defmodule Cinder.Next do
     default: [],
     doc: "More options for the read, as `Ash.read/2` takes them"
 
+  attr :layout, :any,
+    doc:
+      "How the records show: `:table` (the default), or `:grid` or `:list`, of each `<:item>`. " <>
+        "A list of them, such as `[:table, :grid]`, can be switched between, starting on the first."
+
+  attr :item_class, :any,
+    doc:
+      "A class for each row and item, as HEEx's `class` takes it, or a function given the record that returns one"
+
   attr :sort, :list,
     default: [],
-    doc: "How the collection sorts: `[mode: :shift_multi | :additive | :exclusive]`"
+    doc: "How the collection sorts: `[mode: :shift_multi | :additive | :exclusive, label: ...]`"
 
   attr :search, :list,
     default: [],
@@ -49,13 +58,17 @@ defmodule Cinder.Next do
 
   attr :selectable, :any,
     default: false,
-    doc: "Whether records can be selected: `true`, or a function given each record"
+    doc:
+      "Whether records can be selected: `true`, or a function given each record (a record picked stays picked if it changes)"
 
   attr :on_selection_change, :atom,
     doc: "A message to send the LiveView when the selection changes"
 
   attr :on_bulk_action_result, :atom,
     doc: "A message to send the LiveView when a bulk action has run"
+
+  attr :on_query_change, :atom,
+    doc: "A message to send the LiveView with each read's query, without paging"
 
   attr :bulk_action_confirm, :any,
     doc: "A function component asking the user to confirm a bulk action"
@@ -110,6 +123,11 @@ defmodule Cinder.Next do
       doc: "More options for the action: Ash's bulk update or destroy options, or the function's"
   end
 
+  slot :item, doc: "Each record, in a grid or a list, given the record"
+
+  slot :row_action,
+    doc: "Links or buttons for each table row, given the record, all in the row's last cell"
+
   slot :empty,
     doc:
       "Shown when a read finds no records, given what's applied (see Empty, loading and errors)"
@@ -119,8 +137,8 @@ defmodule Cinder.Next do
   slot :error, doc: "Shown when a read fails, given `retry`, a JS command to read again"
 
   @doc """
-  Shows an Ash resource's records in a table, for the user to sort, filter, search and
-  page through.
+  Shows an Ash resource's records in a table, a grid or a list, for the user to sort,
+  filter, search and page through.
 
   ```heex
   <Cinder.Next.collection id="albums" resource={MyApp.Album} actor={@current_user}>
@@ -148,8 +166,74 @@ defmodule Cinder.Next do
   relationships (`artist.name`) or embedded resources (`details__label`), and Cinder
   loads it. Its column's heading is its `label`, or the humanised name ("Artist > Name"),
   and its cells are its content, given each record with `:let`. A field with
-  `column={false}` has no column and needs no content, but can still be filtered or
-  searched. Each field is declared once.
+  `column={false}` has no column, so no content, but can still be filtered or searched.
+  Each field is declared once. Without a table (see Layouts), no field has content.
+
+  ### Row actions
+
+  ```heex
+  <:row_action :let={album}>
+    <.link navigate={~p"/albums/\#{album}"}>Show</.link>
+  </:row_action>
+  <:row_action :let={album}>
+    <.link navigate={~p"/albums/\#{album}/edit"}>Edit</.link>
+  </:row_action>
+  ```
+
+  Each `<:row_action>` is given the record, and they all go in each table row's last
+  cell, headed "Actions". They're not a column: they can't be sorted, filtered or
+  searched. A grid or a list has none, as its `<:item>` can hold its own.
+
+  ## Layouts
+
+  ```heex
+  <Cinder.Next.collection id="albums" resource={MyApp.Album} layout={:grid}>
+    <:field name="title" sort filter />
+    <:field name="artist.name" />
+    <:item :let={album}>
+      <h3>{album.title}</h3>
+      <p>{album.artist.name}</p>
+    </:item>
+  </Cinder.Next.collection>
+  ```
+
+  `layout` is `:table` by default, or `:grid` or `:list`, which show each record's
+  `<:item>`. A grid and a list are the same list of items until they're styled. Their
+  fields only declare what can be sorted, filtered and searched, and every field is
+  loaded, as the `<:item>` can show any of them. With no headings to click, they sort
+  from a select (see Sorting), and with `selectable`, each item has a checkbox, with
+  one above the items for the page.
+
+  ```heex
+  <Cinder.Next.collection id="albums" resource={MyApp.Album} layout={[:table, :grid]}>
+    <:field :let={album} name="title" sort filter>{album.title}</:field>
+    <:field :let={album} name="artist.name">{album.artist.name}</:field>
+    <:item :let={album}>
+      <h3>{album.title}</h3>
+      <p>{album.artist.name}</p>
+    </:item>
+  </Cinder.Next.collection>
+  ```
+
+  A list of layouts can be switched between, with a button each, starting on the first.
+  The sort, filters, page and selection stay as they are, and nothing is read again.
+
+  `layout` decides what's needed: with a table, each field has content or is
+  `column={false}`, and without one, a field with content is an error, as it would
+  never show. An `<:item>` needs a grid or a list, and a grid or a list needs one.
+
+  Each row and item carries its record's primary key, as text, in `data-item-id`,
+  whether or not anything can be selected. That's in the page's HTML even when no
+  field shows it, so mind a primary key that's private, like an email address. A
+  resource whose primary key isn't one attribute gets no `data-item-id`. Tests can
+  find a record whatever the layout or sort:
+
+  ```elixir
+  assert has_element?(view, ~s(#albums [data-item-id="\#{album.id}"]), "Abbey Road")
+  ```
+
+  `item_class` gives each row and item a class, as HEEx's `class` takes it, or from
+  a function given the record, such as `item_class={&(&1.genre == :jazz && "jazz")}`.
 
   ## Sorting
 
@@ -170,6 +254,21 @@ defmodule Cinder.Next do
   Shift-click appends a column as a tie-breaker or cycles its existing position.
   With `mode: :additive`, the last column clicked becomes the main sort and earlier
   columns break ties. With `mode: :exclusive`, the last column clicked is the only sort.
+
+  A grid or a list has no headings, so it sorts from a "Sort by" select instead, of
+  each direction in each sortable field's `cycle`. Choosing one replaces the sort, in
+  either mode. `label` names the select.
+
+  `then` puts what a field's sort leaves tied in a set order:
+
+  ```heex
+  <:field :let={stop} name="position" sort={[then: ["inserted_at"]]}>{stop.position}</:field>
+  ```
+
+  While the field is sorted, its tiebreakers go after the whole sort, in the field's
+  direction, so they only order the records that sort leaves tied. A tiebreaker that's
+  already in the sort keeps its own place and direction. Tiebreakers needn't be
+  declared fields, and they're only in the query, never in the URL or the controls.
 
   ## Filters
 
@@ -219,6 +318,10 @@ defmodule Cinder.Next do
   With `size_options`, the user can choose how many records a page shows, starting
   at `size`, which must be one of them. Choosing goes back to the first page, and
   keeps the selection.
+
+  `config :cinder, default_pagination: [size: 50, size_options: [25, 50, 100]]` sets
+  both for every collection. A collection that gives either one uses neither of the
+  app's.
 
   A page past the last with records, from an old link or after a bulk action deleted
   its records, shows the last page with records instead.
@@ -298,7 +401,7 @@ defmodule Cinder.Next do
   ```
 
   With `use Cinder.UrlSync` and `url_state={@url_state}`, the sort, filters, search,
-  argument values, page and page size are kept in the URL, so they can be bookmarked and shared,
+  argument values, page, page size and layout are kept in the URL, so they can be bookmarked and shared,
   and back and forward work. The app's own params are kept. For now, only one
   collection on a page can be kept in the URL.
 
@@ -329,6 +432,45 @@ defmodule Cinder.Next do
   In `config.exs`, it must be a named function (`&Module.function/1`), as a release
   can't store any other.
 
+  ## The query
+
+  ```heex
+  <Cinder.Next.collection
+    id="albums"
+    resource={MyApp.Album}
+    actor={@current_user}
+    on_query_change={:albums_query}
+  >
+    <:field :let={album} name="title" filter search>{album.title}</:field>
+  </Cinder.Next.collection>
+  ```
+
+  `on_query_change` sends the LiveView `{name, %{query:, count:, component_id:}}` after
+  each read. `query` is the `Ash.Query` read, with its filters, search, sort, action
+  and arguments but not its paging, for reading every matching record: for an export,
+  say. `count` is how many matched, when the collection counts them, or `nil`.
+  Nothing is sent when a read fails.
+
+  ```elixir
+  def handle_info({:albums_query, %{query: query}}, socket) do
+    {:noreply, assign(socket, albums_query: query)}
+  end
+
+  def handle_event("export", _params, socket) do
+    albums =
+      socket.assigns.albums_query
+      |> Ash.stream!(actor: socket.assigns.current_user, allow_stream_with: :full_read)
+      |> Enum.to_list()
+
+    # ...turn them into a CSV and send it to the user
+    {:noreply, socket}
+  end
+  ```
+
+  Stream it, as a paginated action's query reads one page at a time (or, with paging
+  required, as Ash's is by default, raises without one). Read it with the same
+  `actor`, `tenant` or `scope` you gave the collection.
+
   ## Selection
 
   ```heex
@@ -340,8 +482,9 @@ defmodule Cinder.Next do
   >
   ```
 
-  With `selectable`, each row gets a checkbox, and the heading's selects the page. A
-  function says which records can be. Records are told apart by their primary key,
+  With `selectable`, each row gets a checkbox, and the heading's selects the page (in a
+  grid or a list, each item's, and one above the items). A function says which records
+  can be. Records are told apart by their primary key,
   which must be a single attribute. The selection stays through paging, sorting,
   filtering and search, so it can include records that aren't shown. A new argument
   value clears it, as it changes what's read.
@@ -459,11 +602,22 @@ defmodule Cinder.Next do
       module={Cinder.Next.Collection}
       id={@id}
       options={
-        assigns_to_attributes(assigns, [:field, :argument, :bulk_action, :empty, :loading, :error])
+        assigns_to_attributes(assigns, [
+          :field,
+          :argument,
+          :bulk_action,
+          :item,
+          :row_action,
+          :empty,
+          :loading,
+          :error
+        ])
       }
       fields={@field}
       arguments={@argument}
       bulk_actions={@bulk_action}
+      item_slot={@item}
+      row_action_slot={@row_action}
       empty_slot={@empty}
       loading_slot={@loading}
       error_slot={@error}

@@ -117,17 +117,17 @@ defmodule Cinder.EngineTest do
                Engine.field(Music.Album, %Field{name: "title", sortable?: true, searchable?: true})
     end
 
-    test "what showing a column's field needs loaded" do
-      assert {:ok, %{load: nil}} = Engine.field(Music.Album, %Field{name: "title", column?: true})
+    test "what showing a field needs loaded" do
+      assert {:ok, %{load: nil}} = Engine.field(Music.Album, %Field{name: "title", load?: true})
 
       assert {:ok, %{load: :title_lower}} =
-               Engine.field(Music.Album, %Field{name: "title_lower", column?: true})
+               Engine.field(Music.Album, %Field{name: "title_lower", load?: true})
 
       assert {:ok, %{load: {:artist, [:album_count]}}} =
-               Engine.field(Music.Album, %Field{name: "artist.album_count", column?: true})
+               Engine.field(Music.Album, %Field{name: "artist.album_count", load?: true})
     end
 
-    test "a field that isn't a column is never shown, so it needs nothing loaded" do
+    test "a field that isn't shown needs nothing loaded" do
       assert {:ok, %{load: nil}} =
                Engine.field(Music.Album, %Field{name: "artist.album_count", filter: %{}})
     end
@@ -144,6 +144,21 @@ defmodule Cinder.EngineTest do
 
       assert error("artist", %{filter: %{}, sortable?: true}) =~
                ~s("artist" can't be filtered or sorted: it is a relationship)
+    end
+
+    test "a tiebreaker that isn't a field, or can't be sorted, is an error naming both" do
+      assert {:ok, %{then: ["added_at"]}} =
+               Engine.field(Music.Album, %Field{
+                 name: "title",
+                 sortable?: true,
+                 then: ["added_at"]
+               })
+
+      assert error("title", %{sortable?: true, then: ["nope"]}) ==
+               ~s("title"'s tiebreaker "nope" is not a field of Music.Album)
+
+      assert error("title", %{sortable?: true, then: ["title_with"]}) ==
+               ~s("title"'s tiebreaker "title_with" can't be sorted: it is a calculation that needs arguments \(suffix\))
     end
 
     test "the field's path: its relationships, then its name, then any names inside it" do

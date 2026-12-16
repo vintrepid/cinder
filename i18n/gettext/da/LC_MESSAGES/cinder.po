@@ -1,11 +1,11 @@
-## "msgid"s in this file come from POT (.pot) files.
-###
-### Do not add, change, or remove "msgid"s manually here as
-### they're tied to the ones in the corresponding POT file
-### (with the same domain).
-###
-### Use "mix gettext.extract --merge" or "mix gettext.merge"
-### to merge POT files into PO files.
+# # "msgid"s in this file come from POT (.pot) files.
+# ##
+# ## Do not add, change, or remove "msgid"s manually here as
+# ## they're tied to the ones in the corresponding POT file
+# ## (with the same domain).
+# ##
+# ## Use "mix gettext.extract --merge" or "mix gettext.merge"
+# ## to merge POT files into PO files.
 msgid ""
 msgstr ""
 "Language: da\n"
@@ -74,200 +74,250 @@ msgid "Go to page %{page}"
 msgstr "Gå til side %{page}"
 
 #: lib/cinder/renderers/pagination.ex
-#, elixir-autogen, elixir-format
+#, elixir-autogen
 msgid "%{total} items"
 msgstr "%{total} elementer"
 
 #: lib/cinder/renderers/pagination.ex
-#, elixir-autogen, elixir-format
+#, elixir-autogen
 msgid "Next"
 msgstr "Næste"
 
 #: lib/cinder/renderers/pagination.ex
-#, elixir-autogen, elixir-format
+#, elixir-autogen
 msgid "Prev"
 msgstr "Forrige"
 
 #: lib/cinder/collection.ex
-#, elixir-autogen, elixir-format
+#, elixir-autogen
 msgid "Filters"
 msgstr "Filtre"
 
 #: lib/cinder/collection.ex
-#, elixir-autogen, elixir-format
+#, elixir-autogen
 msgid "Sort by:"
 msgstr "Sortér efter:"
 
 #: lib/cinder/filters/text.ex
-#, elixir-autogen, elixir-format
+#, elixir-autogen
 msgid "Filter %{label}..."
 msgstr "Filtrér %{label}..."
 
 #: lib/cinder/filters/date_range.ex
-#, elixir-autogen, elixir-format
+#, elixir-autogen
 msgid "From"
 msgstr "Fra"
 
 #: lib/cinder/filters/number_range.ex
-#, elixir-autogen, elixir-format
+#, elixir-autogen
 msgid "Max"
 msgstr "Maks"
 
 #: lib/cinder/filters/number_range.ex
-#, elixir-autogen, elixir-format
+#, elixir-autogen
 msgid "Min"
 msgstr "Min"
 
 #: lib/cinder/filters/autocomplete.ex
-#, elixir-autogen, elixir-format
+#, elixir-autogen
 msgid "Search %{label}..."
 msgstr "Søg %{label}..."
 
 #: lib/cinder/next/collection.ex
 #: lib/cinder/renderers/pagination.ex
-#, elixir-autogen, elixir-format
+#, elixir-autogen
 msgid "Show {selector} per page"
 msgstr "Vis {selector} per side"
 
 #: lib/cinder/filters/date_range.ex
-#, elixir-autogen, elixir-format
+#, elixir-autogen
 msgid "To"
 msgstr "Til"
 
 #: lib/cinder/filter_manager.ex
 #: lib/cinder/filters/select.ex
-#, elixir-autogen, elixir-format
+#, elixir-autogen
 msgid "All %{label}"
 msgstr "Alle %{label}"
 
 #: lib/cinder/collection.ex
 #: lib/cinder/controls.ex
 #: lib/cinder/next/collection.ex
-#, elixir-autogen, elixir-format
+#, elixir-autogen
 msgid "Search"
 msgstr "Søg"
 
 #: lib/cinder/collection.ex
 #: lib/cinder/controls.ex
 #: lib/cinder/next/collection.ex
-#, elixir-autogen, elixir-format
+#, elixir-autogen
 msgid "Search..."
 msgstr "Søg..."
 
 #: lib/cinder/filters/multi_select.ex
-#, elixir-autogen, elixir-format
+#, elixir-autogen
 msgid "Select options..."
 msgstr "Vælg muligheder..."
 
 #: lib/cinder/controls.ex
-#, elixir-autogen, elixir-format
+#, elixir-autogen
 msgid "Clear search"
 msgstr "Ryd søgning"
 
 #: lib/cinder/collection.ex
 #: lib/cinder/next/collection.ex
-#, elixir-autogen, elixir-format
+#, elixir-autogen
 msgid "Loading..."
 msgstr "Indlæser..."
 
 #: lib/cinder/filters/multi_select.ex
 #: lib/cinder/filters/select.ex
-#, elixir-autogen, elixir-format
+#, elixir-autogen
 msgid "No options available"
 msgstr "Ingen muligheder tilgængelige"
 
 #: lib/cinder/collection.ex
 #: lib/cinder/filters/autocomplete.ex
 #: lib/cinder/next/collection.ex
-#, elixir-autogen, elixir-format
+#, elixir-autogen
 msgid "No results found"
 msgstr "Ingen resultater fundet"
 
 #: lib/cinder/filters/multi_select.ex
 #: lib/cinder/next/collection.ex
-#, elixir-autogen, elixir-format
+#, elixir-autogen
 msgid "%{count} selected"
 msgstr "%{count} valgt"
 
 #: lib/cinder/filters/boolean.ex
-#, elixir-autogen, elixir-format
+#, elixir-autogen
 msgid "False"
 msgstr "Falsk"
 
 #: lib/cinder/filters/boolean.ex
-#, elixir-autogen, elixir-format
+#, elixir-autogen
 msgid "True"
 msgstr "Sand"
 
 #: lib/cinder/filters/autocomplete.ex
-#, elixir-autogen, elixir-format
+#, elixir-autogen
 msgid "Type to search more options..."
 msgstr "Skriv for at søge flere muligheder..."
 
 #: lib/cinder/collection.ex
 #: lib/cinder/next/collection.ex
-#, elixir-autogen, elixir-format
+#, elixir-autogen
 msgid "An error occurred while loading data"
 msgstr "Der opstod en fejl under indlæsning af data"
 
 #: lib/cinder/next/collection.ex
 #: lib/cinder/renderers/pagination.ex
-#, elixir-autogen, elixir-format
+#, elixir-autogen
 msgid "Page %{current}"
 msgstr "Side %{current}"
 
 #: lib/cinder/next/collection.ex
-#, elixir-autogen, elixir-format
+#, elixir-autogen
 msgid "Select all on this page"
 msgstr "Vælg alle på denne side"
 
 #: lib/cinder/next/collection.ex
-#, elixir-autogen, elixir-format
+#, elixir-autogen
 msgid "Select row"
 msgstr "Vælg række"
 
 #: lib/cinder/next/collection.ex
-#, elixir-autogen, elixir-format
+#, elixir-autogen
 msgid "Bulk actions"
 msgstr "Massehandlinger"
 
 #: lib/cinder/next/collection.ex
-#, elixir-autogen, elixir-format
+#, elixir-autogen
 msgid "Clear selection"
 msgstr "Ryd valg"
 
 #: lib/cinder/next/collection.ex
-#, elixir-autogen, elixir-format
+#, elixir-autogen
 msgid "Cancel"
 msgstr "Annuller"
 
 #: lib/cinder/next/collection.ex
-#, elixir-autogen, elixir-format
+#, elixir-autogen
 msgid "All %{count} selected"
 msgid_plural "All %{count} selected"
 msgstr[0] "Alle %{count} valgt"
 msgstr[1] "Alle %{count} valgt"
 
 #: lib/cinder/next/collection.ex
-#, elixir-autogen, elixir-format
+#, elixir-autogen
 msgid "Select all %{count} matching"
 msgid_plural "Select all %{count} matching"
 msgstr[0] "Vælg alle %{count} resultater"
 msgstr[1] "Vælg alle %{count} resultater"
 
 #: lib/cinder/next/collection.ex
-#, elixir-autogen, elixir-format
+#, elixir-autogen
 msgid "Try again"
 msgstr "Prøv igen"
 
 #: lib/cinder/controls.ex
 #: lib/cinder/filter_manager.ex
-#, elixir-autogen, elixir-format
+#, elixir-autogen
 msgid "Defaults"
 msgstr ""
 
 #: lib/cinder/controls.ex
 #: lib/cinder/filter_manager.ex
-#, elixir-autogen, elixir-format
+#, elixir-autogen
 msgid "Show all"
 msgstr ""
+
+#: lib/cinder/next/collection.ex
+#, elixir-autogen
+msgid "Select item"
+msgstr "Vælg element"
+
+#: lib/cinder/next/collection.ex
+#, elixir-autogen
+msgid "%{label}, ascending"
+msgstr "%{label}, stigende"
+
+#: lib/cinder/next/collection.ex
+#, elixir-autogen
+msgid "%{label}, descending"
+msgstr "%{label}, faldende"
+
+#: lib/cinder/next/collection.ex
+#, elixir-autogen
+msgid "Sort by"
+msgstr "Sortér efter"
+
+#: lib/cinder/next/collection.ex
+#, elixir-autogen
+msgid "Grid"
+msgstr "Gitter"
+
+#: lib/cinder/next/collection.ex
+#, elixir-autogen
+msgid "Layout"
+msgstr "Visning"
+
+#: lib/cinder/next/collection.ex
+#, elixir-autogen
+msgid "List"
+msgstr "Liste"
+
+#: lib/cinder/next/collection.ex
+#, elixir-autogen
+msgid "Table"
+msgstr "Tabel"
+
+#: lib/cinder/next/collection.ex
+#, elixir-autogen
+msgid "Actions"
+msgstr "Handlinger"
+
+#: lib/cinder/next/collection.ex
+#, elixir-autogen
+msgid "Pagination"
+msgstr "Sidenavigation"

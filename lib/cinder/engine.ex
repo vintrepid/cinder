@@ -56,15 +56,34 @@ defmodule Cinder.Engine do
   def field(source, %Field{name: name} = field) do
     uses = [filtered: field.filter != nil, sorted: field.sortable?, searched: field.searchable?]
 
-    with {:ok, resolved} <- resolve(Ash.Query.new(source).resource, name),
+    resource = Ash.Query.new(source).resource
+
+    with {:ok, resolved} <- resolve(resource, name),
          :ok <- queryable(resolved, uses),
-         {:ok, filter} <- filter(resolved, field.filter) do
-      load = if field.column?, do: Cinder.Field.load(resolved)
+         {:ok, filter} <- filter(resolved, field.filter),
+         :ok <- tiebreakers(resource, field.then) do
+      load = if field.load?, do: Cinder.Field.load(resolved)
       path = Enum.map(resolved.relationships, &to_string/1) ++ [to_string(resolved.name)]
       {:ok, %{field | filter: filter, load: load, path: path ++ resolved.embedded_path}}
     else
-      {:error, problem} -> {:error, "#{inspect(name)} #{problem}"}
+      {:error, {:tiebreaker, tiebreaker, problem}} ->
+        {:error, "#{inspect(name)}'s tiebreaker #{inspect(tiebreaker)} #{problem}"}
+
+      {:error, problem} ->
+        {:error, "#{inspect(name)} #{problem}"}
     end
+  end
+
+  # Each is checked as a sorted field is
+  defp tiebreakers(resource, then) do
+    Enum.reduce_while(then, :ok, fn tiebreaker, :ok ->
+      with {:ok, resolved} <- resolve(resource, tiebreaker),
+           :ok <- queryable(resolved, sorted: true) do
+        {:cont, :ok}
+      else
+        {:error, problem} -> {:halt, {:error, {:tiebreaker, tiebreaker, problem}}}
+      end
+    end)
   end
 
   @doc """
@@ -325,6 +344,7 @@ defmodule Cinder.Engine do
       arguments: argument_values(query.arguments, opts[:arguments] || []),
       search_term: query.search,
       sort_by: query.sort,
+      tiebreakers: Map.new(fields, &{&1.name, &1.then}),
       current_page: query.page,
       page_size: query.page_size || %Query{}.page_size,
       after_keyset: Query.cursor(query, :after),
@@ -341,8 +361,8 @@ defmodule Cinder.Engine do
     ]
 
     case read(source, options) do
-      {:ok, result} ->
-        {:ok, page(result, query, options[:pagination_mode])}
+      {:ok, {result, built}} ->
+        {:ok, %{page(result, query, options[:pagination_mode]) | query: built}}
 
       {:crashed, exception} ->
         {:error, error(exception, opts[:arguments] || [])}
@@ -357,9 +377,15 @@ defmodule Cinder.Engine do
     end
   end
 
-  # Only the engine knows which failures the user can fix, so it does the logging
+  # Only the engine knows which failures the user can fix, so it does the logging.
+  # The query built is kept, for the page: it's what was read, without paging.
   defp read(source, options) do
-    QueryBuilder.build_and_execute(source, [log?: false] ++ options)
+    options = [log?: false] ++ options
+
+    with {:ok, built} <- QueryBuilder.build_query(source, options),
+         {:ok, result} <- QueryBuilder.execute(built, options) do
+      {:ok, {result, built}}
+    end
   rescue
     exception ->
       Logger.error(read_failed(source) <> Exception.format(:error, exception, __STACKTRACE__))
@@ -422,8 +448,39 @@ defmodule Cinder.Engine do
 
     with {:ok, built} <- QueryBuilder.build_query(source, options) do
       execute_opts = [resource: built, id_field: key] ++ selected(selection) ++ auth
-      BulkActionExecutor.execute(action, [action_opts: opts[:action_opts] || []] ++ execute_opts)
+      execute_opts = [action_opts: opts[:action_opts] || []] ++ execute_opts
+      source |> execute(action, execute_opts) |> log_bugs(source)
     end
+  end
+
+  # As with reads, only what looks like a bug is logged: a raise, or an error Ash
+  # couldn't classify. Invalid and forbidden ones are expected, for the app to handle.
+  defp execute(source, action, execute_opts) do
+    BulkActionExecutor.execute(action, execute_opts)
+  rescue
+    exception ->
+      message = bulk_failed(source) <> Exception.format(:error, exception, __STACKTRACE__)
+      Logger.error(message)
+      {:error, Exception.message(exception)}
+  end
+
+  defp log_bugs({status, result} = outcome, source) when status in [:error, :partial_success] do
+    errors = if is_struct(result, Ash.BulkResult), do: result.errors, else: List.wrap(result)
+
+    # The same bug can occur once per record. Only deduplicate what's logged.
+    (errors || [])
+    |> Stream.filter(&(is_exception(&1) and Map.get(&1, :class) in [:unknown, :framework]))
+    |> Stream.map(&Exception.format_banner(:error, &1))
+    |> Stream.uniq()
+    |> Enum.each(fn banner -> Logger.error(bulk_failed(source) <> banner) end)
+
+    outcome
+  end
+
+  defp log_bugs(outcome, _source), do: outcome
+
+  defp bulk_failed(source) do
+    "Cinder couldn't run a bulk action on #{inspect(Ash.Query.new(source).resource)}: "
   end
 
   defp matching({:ids, _ids}, _source, _fields, _query, _opts), do: []
