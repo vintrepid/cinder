@@ -115,7 +115,7 @@ defmodule Cinder.FilterManager do
 
     ~H"""
     <div :if={@has_content} class="shrink-0" data-key="filter_container_class">
-      <form phx-change="filter_change" phx-submit="filter_change" phx-target={@target}>
+      <form id={"#{@table_id}-filter-form"} phx-change="filter_change" phx-submit="filter_change" phx-target={@target}>
         <div class={@filter_inputs_class} data-key="filter_inputs_class">
           <Cinder.Controls.render_search
             :if={@controls_data.search != nil}

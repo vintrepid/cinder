@@ -7,6 +7,24 @@ defmodule Cinder.FilterManagerRuntimeTest do
   alias Cinder.FilterManager
   alias Cinder.Filters.Registry
 
+  test "compact filter forms have a stable recovery ID for each table" do
+    for table_id <- ["orders", "accounts"] do
+      html =
+        render_component(&FilterManager.render_filter_controls/1,
+          columns: [],
+          compact: true,
+          filters: %{},
+          filters_label: "Filters",
+          show_search: true,
+          table_id: table_id,
+          target: nil,
+          theme: Cinder.Theme.default()
+        )
+
+      assert html =~ ~s(<form id="#{table_id}-filter-form" phx-change="filter_change")
+    end
+  end
+
   # Test module that implements the Cinder.Filter behavior correctly
   defmodule TestSliderFilter do
     use Cinder.Filter
