@@ -7,39 +7,78 @@ name: Elixir CI
 
 on:
   push:
-    branches: ["main"]
-  pull_request:
-    branches: ["main"]
+    branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build:
     name: Build and test
     runs-on: ubuntu-latest
+    environment: library-ci
+    env:
+      MAESTRO_TOOL_PATH: ${{ github.workspace }}/../maestro_tool
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Set up Elixir
         uses: erlef/setup-beam@v1.24.1
         with:
           version-file: .tool-versions
           version-type: strict
-      - name: Cache dependencies
-        uses: actions/cache@v4
-        with:
-          path: deps
-          key: deps-${{ runner.os }}-mix-${{ hashFiles('**/mix.lock') }}
-          restore-keys: deps-${{ runner.os }}-mix-
-      - name: Cache compiled build
-        uses: actions/cache@v4
-        with:
-          path: |
-            _build/dev
-            _build/test
-          key: build-${{ runner.os }}-${{ matrix.otp }}-${{ matrix.elixir }}-${{ hashFiles('**/mix.lock') }}-${{ hashFiles('lib/**/*.{ex,eex}', 'config/*.exs', 'mix.exs') }}"
-      - name: Install dependencies
-        run: mix deps.get
+      - name: Fetch pinned dependencies
+        env:
+          ASH_RI_READ_KEY: ${{ secrets.ASH_RI_READ_KEY }}
+          MAESTRO_TOOL_READ_KEY: ${{ secrets.MAESTRO_TOOL_READ_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          ssh_dir="$(mktemp -d)"
+          trap 'rm -rf "$ssh_dir"' EXIT
+          printf '%s\n' 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' > "$ssh_dir/known_hosts"
+          touch "$ssh_dir/config"
+          : "${ASH_RI_READ_KEY:?Missing read-only ash_ri CI key}"
+          printf '%s\n' "$ASH_RI_READ_KEY" > "$ssh_dir/ash_ri"
+          cat >> "$ssh_dir/config" <<EOF
+          Host ash-ri-ci
+            HostName github.com
+            HostKeyAlias github.com
+            User git
+            BatchMode yes
+            IdentitiesOnly yes
+            StrictHostKeyChecking yes
+            IdentityFile "$ssh_dir/ash_ri"
+            UserKnownHostsFile "$ssh_dir/known_hosts"
+          EOF
+          : "${MAESTRO_TOOL_READ_KEY:?Missing read-only maestro_tool CI key}"
+          printf '%s\n' "$MAESTRO_TOOL_READ_KEY" > "$ssh_dir/maestro_tool"
+          cat >> "$ssh_dir/config" <<EOF
+          Host maestro-tool-ci
+            HostName github.com
+            HostKeyAlias github.com
+            User git
+            BatchMode yes
+            IdentitiesOnly yes
+            StrictHostKeyChecking yes
+            IdentityFile "$ssh_dir/maestro_tool"
+            UserKnownHostsFile "$ssh_dir/known_hosts"
+          EOF
+          export GIT_SSH_COMMAND="ssh -F $ssh_dir/config"
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0="url.ssh://git@ash-ri-ci/vintrepid/ash_ri.git.insteadOf"
+          export GIT_CONFIG_VALUE_0="https://github.com/vintrepid/ash_ri.git"
+          git init --quiet "$MAESTRO_TOOL_PATH"
+          git -C "$MAESTRO_TOOL_PATH" fetch --quiet --depth=1 ssh://git@maestro-tool-ci/vintrepid/maestro_tool.git 9cbca63a912466a76e528e8afce63fb77341fbd1
+          git -C "$MAESTRO_TOOL_PATH" checkout --quiet --detach FETCH_HEAD
+          mix deps.get
+          MIX_ENV=test mix deps.get
       - name: Check formatting
         run: mix format --check-formatted
       - name: Check unused deps
@@ -59,5 +98,7 @@ jobs:
     name: REUSE compliance
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: fsfe/reuse-action@v6
