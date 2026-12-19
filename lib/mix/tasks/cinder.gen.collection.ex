@@ -55,6 +55,8 @@ if Code.ensure_loaded?(Igniter) do
             "Compile the Ash resource #{inspect(resource)} before generating its collection."
           )
 
+      # The local scaffolding CLI accepts names for new profiles.
+      # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
       name = Keyword.get(opts, :profile, "default") |> String.to_atom()
       {igniter, config} = profile(igniter, resource, name, opts)
       {template, slots} = collection(resource, name, config, opts)

@@ -5,6 +5,8 @@
     %{
       name: "default",
       checks: %{
+        # Consuming applications choose which structured Logger fields to emit.
+        disabled: [{Credo.Check.Warning.MissedMetadataKeyInLoggerConfig, []}],
         extra: [
           # Tests make atoms on purpose
           {Credo.Check.Warning.UnsafeToAtom, [priority: :high, files: %{excluded: ["test/"]}]},

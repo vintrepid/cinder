@@ -313,6 +313,8 @@ defmodule Cinder.CollectionGenerator do
   end
 
   defp decode_literal({:__aliases__, _, names}) do
+    # This generator resolves module aliases in local project source.
+    # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
     if Enum.all?(names, &is_atom/1), do: {:ok, Module.concat(names)}, else: :dynamic
   end
 

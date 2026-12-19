@@ -372,6 +372,8 @@ if Code.ensure_loaded?(MaestroTool.Lint.Check) do
     defp unwrap_value(v), do: v
 
     defp alias_to_module({:__aliases__, _, segments}) when is_list(segments) do
+      # The linter resolves developer-authored aliases from project source.
+      # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
       Module.concat(segments)
     end
 
@@ -392,6 +394,8 @@ if Code.ensure_loaded?(MaestroTool.Lint.Check) do
 
         case Enum.find(aliases, fn full -> List.last(String.split(full, ".")) == short end) do
           nil -> mod
+          # The alias comes from local project source.
+          # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
           full -> Module.concat(String.split(full, "."))
         end
       end
@@ -525,13 +529,18 @@ if Code.ensure_loaded?(MaestroTool.Lint.Check) do
     defp action_atom_from_event(event_str) do
       event_str
       |> String.trim_trailing("_selected")
+      # The source rewriter interns a developer-authored event name.
+      # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
       |> String.to_atom()
     end
 
+    # The rewriter generates new callback atoms from project action names.
     defp success_atom(:destroy), do: :deleted
+    # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
     defp success_atom(action), do: String.to_atom(Atom.to_string(action) <> "d")
 
     defp error_atom(:destroy), do: :delete_failed
+    # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
     defp error_atom(action), do: String.to_atom(Atom.to_string(action) <> "_failed")
 
     # Remove the `def handle_event("<event>_selected", ...) do ... end` clause.
@@ -633,9 +642,7 @@ if Code.ensure_loaded?(MaestroTool.Lint.Check) do
       needs_success = not has_handle_info?(source, success)
       needs_error = not has_handle_info?(source, error)
 
-      if not (needs_success or needs_error) do
-        source
-      else
+      if needs_success or needs_error do
         error_label = String.replace(success_label, ~r/d$/, "") <> " failed"
         already_impl_marked? = has_existing_handle_info_with_impl?(source)
         impl_prefix = if already_impl_marked?, do: "", else: "  @impl true\n"
@@ -661,6 +668,8 @@ if Code.ensure_loaded?(MaestroTool.Lint.Check) do
           |> Enum.join("")
 
         insert_after_last_handle_info(source, new_clauses)
+      else
+        source
       end
     end
 
@@ -828,12 +837,11 @@ if Code.ensure_loaded?(MaestroTool.Lint.Check) do
     defp strip_leading_indent(body, indent) do
       body
       |> String.split("\n")
-      |> Enum.map(fn line ->
+      |> Enum.map_join("\n", fn line ->
         if String.starts_with?(line, indent),
           do: String.slice(line, byte_size(indent), byte_size(line)),
           else: line
       end)
-      |> Enum.join("\n")
     end
 
     defp reindent(body, indent) do
