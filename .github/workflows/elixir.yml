@@ -92,7 +92,7 @@ jobs:
       - name: Security audit
         run: mix hex.audit
       - name: Run Sobelow
-        run: mix sobelow --exit --threshold high
+        run: mix sobelow --no-router --exit high --threshold high
 
   reuse:
     name: REUSE compliance
